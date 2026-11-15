@@ -1,0 +1,49 @@
+import { withImap, listFolders, scanFolder, findSentFolder } from './mail/imap.js';
+import { upsertSenders } from './companies.js';
+
+/** Scannt die Kopfzeilen eines Postfachs und gruppiert Absender nach Unternehmen. */
+export async function scanAccount(store, account, ctx) {
+  const ownAddresses = new Set(store.all('SELECT email FROM accounts').map((a) => a.email.toLowerCase()));
+  return withImap(account, async (client) => {
+    ctx.update('Ordner werden gelesen …', 0.02);
+    const folders = await listFolders(client);
+    if (!account.sent_folder) {
+      const sent = findSentFolder(folders);
+      if (sent) store.run('UPDATE accounts SET sent_folder = ? WHERE id = ?', sent, account.id);
+    }
+    const chosen = account.scan_folders ? JSON.parse(account.scan_folders) : folders.filter((f) => f.defaultScan).map((f) => f.path);
+    const toScan = folders.filter((f) => chosen.includes(f.path));
+    const aggregates = new Map();
+    let total = 0;
+    for (let i = 0; i < toScan.length; i++) {
+      const f = toScan[i];
+      ctx.update(`Scanne „${f.path}“ (${i + 1}/${toScan.length}) …`, 0.05 + 0.9 * (i / Math.max(1, toScan.length)));
+      const state = store.get('SELECT * FROM folder_state WHERE account_id = ? AND folder = ?', account.id, f.path);
+      try {
+        const r = await scanFolder(client, f.path, state, (m) => {
+          const a = aggregates.get(m.address) || { address: m.address, name: '', count: 0, first: m.date, last: m.date, newsletter: false, subject: '' };
+          a.count++;
+          if (m.name) a.name = m.name;
+          if (m.date && (!a.first || m.date < a.first)) a.first = m.date;
+          if (m.date && (!a.last || m.date >= a.last)) { a.last = m.date; a.subject = m.subject; }
+          a.newsletter ||= m.newsletter;
+          aggregates.set(m.address, a);
+        });
+        total += r.count;
+        store.run(
+          `INSERT INTO folder_state(account_id, folder, uidvalidity, last_uid) VALUES(?, ?, ?, ?)
+           ON CONFLICT(account_id, folder) DO UPDATE SET uidvalidity = excluded.uidvalidity, last_uid = excluded.last_uid`,
+          account.id, f.path, r.uidValidity, r.lastUid,
+        );
+        ctx.log(`${f.path}: ${r.count} neue Nachrichten`);
+      } catch (e) {
+        ctx.log(`${f.path}: übersprungen (${e.message})`);
+      }
+    }
+    ctx.update('Unternehmen werden zugeordnet …', 0.97);
+    const newSenders = upsertSenders(store, account.id, aggregates, ownAddresses);
+    store.run("UPDATE accounts SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", account.id);
+    const companies = store.get("SELECT COUNT(*) AS n FROM companies WHERE status != 'alias'").n;
+    return { messages: total, newSenders, companies, folders: toScan.length };
+  });
+}

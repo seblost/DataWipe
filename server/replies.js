@@ -1,0 +1,137 @@
+import { withImap, listFolders, fetchSince, fetchParsed } from './mail/imap.js';
+import { baseDomain } from './domains.js';
+import { nowIso } from './dates.js';
+
+const SUBJECT_HINT = /(re:|aw:|wg:|fw:|dsgvo|gdpr|datenschutz|privacy|auskunft|löschung|loeschung|erasure|deletion|access request|data subject|betroffenen|anfrage|request|ticket|case|vorgang|#\d+)/i;
+const AUTO_SUBJECT = /(automatische antwort|auto.?reply|autoreply|abwesenheit|out of office|eingangsbestätigung|empfangsbestätigung|we have received|wir haben ihre|ticket.*(erstellt|created)|request received)/i;
+const BOUNCE_SUBJECT = /(undeliver|unzustellbar|nicht zugestellt|delivery status notification|returned mail|mail delivery failed|failure notice|delivery failure|zustellung fehlgeschlagen)/i;
+
+function splitIds(...values) {
+  return values.filter(Boolean).join(' ').match(/<[^>]+>/g) || [];
+}
+
+/** Ordnet neue Mails im Postfach offenen Vorgängen zu (Antworten und Unzustellbarkeitsmeldungen). */
+export async function syncReplies(store, account, ctx) {
+  const cases = store.all(
+    `SELECT k.*, c.domains, c.contact_email FROM cases k JOIN companies c ON c.id = k.company_id
+     WHERE k.account_id = ? AND k.closed_at IS NULL`, account.id,
+  );
+  const outgoing = store.all(
+    `SELECT m.* FROM messages m JOIN cases k ON k.id = m.case_id
+     WHERE k.account_id = ? AND k.closed_at IS NULL AND m.direction = 'out' AND m.status IN ('sent','bounced') AND m.manual = 0`,
+    account.id,
+  );
+  const manualSent = store.all(
+    `SELECT m.case_id, m.date FROM messages m JOIN cases k ON k.id = m.case_id
+     WHERE k.account_id = ? AND k.closed_at IS NULL AND m.direction = 'out' AND m.status = 'sent' AND m.manual = 1`, account.id,
+  );
+  const allSent = [...outgoing, ...manualSent];
+  if (!allSent.length) return { matched: 0, bounces: 0, note: 'Keine versendeten Anfragen für dieses Postfach' };
+
+  const byMsgId = new Map(outgoing.filter((m) => m.message_id).map((m) => [m.message_id, m]));
+  const firstSent = new Map();
+  for (const m of allSent) {
+    if (!firstSent.has(m.case_id) || m.date < firstSent.get(m.case_id)) firstSent.set(m.case_id, m.date);
+  }
+  const byDomain = new Map();
+  for (const k of cases) {
+    if (!firstSent.has(k.id)) continue;
+    const doms = new Set(JSON.parse(k.domains || '[]').map(baseDomain));
+    if (k.contact_email) doms.add(baseDomain(k.contact_email));
+    for (const d of doms) {
+      if (!d) continue;
+      const list = byDomain.get(d) || [];
+      list.push(k);
+      byDomain.set(d, list);
+    }
+  }
+  const contactEmails = new Map(cases.filter((k) => k.contact_email).map((k) => [k.contact_email.toLowerCase(), k]));
+  const own = new Set(store.all('SELECT email FROM accounts').map((a) => a.email.toLowerCase()));
+  const earliest = [...firstSent.values()].sort()[0];
+  const since = new Date(new Date(earliest).getTime() - 24 * 3600 * 1000);
+
+  let matched = 0;
+  let bounces = 0;
+  await withImap(account, async (client) => {
+    const folders = (await listFolders(client)).filter((f) => !['\\Trash', '\\Drafts', '\\Sent', '\\All'].includes(f.specialUse));
+    for (let i = 0; i < folders.length; i++) {
+      const folder = folders[i].path;
+      ctx.update(`Prüfe „${folder}“ auf Antworten (${i + 1}/${folders.length}) …`, i / folders.length);
+      let items;
+      try { items = await fetchSince(client, folder, since); } catch (e) { ctx.log(`${folder}: übersprungen (${e.message})`); continue; }
+      for (const it of items) {
+        if (own.has(it.from)) continue;
+        const sourceKey = it.messageId ? `mid:${it.messageId}` : `uid:${account.id}:${folder}:${it.uid}`;
+        if (store.get('SELECT 1 FROM messages WHERE source_key = ?', sourceKey)) continue;
+
+        const isBounce = /^(mailer-daemon|postmaster)@/i.test(it.from) || /multipart\/report/i.test(it.contentType)
+          || BOUNCE_SUBJECT.test(it.subject);
+        let target = null;
+        let bouncedMsg = null;
+        let parsed = null;
+
+        const refs = splitIds(it.inReplyTo, it.references);
+        const refHit = refs.map((r) => byMsgId.get(r)).find(Boolean);
+        if (refHit) target = refHit.case_id;
+
+        if (isBounce) {
+          parsed = await fetchParsed(client, folder, it.uid, it.size).catch(() => null);
+          const raw = parsed?.raw || '';
+          bouncedMsg = refHit || outgoing.find((m) => m.message_id && raw.includes(m.message_id.replace(/[<>]/g, '')));
+          if (!bouncedMsg) continue;
+          target = bouncedMsg.case_id;
+        } else if (!target) {
+          const dom = baseDomain(it.from);
+          const candidates = (byDomain.get(dom) || []).filter((k) => it.date && it.date >= firstSent.get(k.id));
+          const contactHit = contactEmails.get(it.from);
+          const plausible = contactHit || (!it.listUnsubscribe && (SUBJECT_HINT.test(it.subject) || it.autoSubmitted));
+          if (contactHit && it.date >= (firstSent.get(contactHit.id) || '')) target = contactHit.id;
+          else if (candidates.length && plausible) target = candidates.sort((a, b) => (b.updated_at > a.updated_at ? 1 : -1))[0].id;
+        }
+        if (!target) continue;
+
+        if (!parsed) parsed = await fetchParsed(client, folder, it.uid, it.size).catch(() => ({ text: '', attachments: [] }));
+        const autoReply = Boolean(it.autoSubmitted && !/^no$/i.test(it.autoSubmitted)) || AUTO_SUBJECT.test(it.subject);
+        store.tx(() => {
+          store.run(
+            `INSERT INTO messages(case_id, direction, kind, from_addr, to_addr, subject, body, message_id, in_reply_to,
+               date, status, attachments, auto_reply, reviewed, source_key)
+             VALUES(?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, 0, ?)`,
+            target, isBounce ? 'bounce' : 'reply', it.from, account.email, it.subject, parsed.text || '',
+            it.messageId, it.inReplyTo, it.date || nowIso(), JSON.stringify(parsed.attachments || []),
+            autoReply ? 1 : 0, sourceKey,
+          );
+          if (isBounce && bouncedMsg) store.run("UPDATE messages SET status = 'bounced' WHERE id = ?", bouncedMsg.id);
+          store.run("UPDATE cases SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", target);
+        });
+        if (isBounce) bounces++; else matched++;
+        ctx.log(`${isBounce ? 'Unzustellbar' : 'Antwort'}: „${it.subject}“ von ${it.from}`);
+      }
+    }
+  });
+  store.run("UPDATE accounts SET last_sync_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", account.id);
+  return { matched, bounces };
+}
+
+/** Demo-Modus: simuliert eine Antwort auf die älteste unbeantwortete Anfrage. */
+export function syncDemo(store) {
+  const k = store.get(
+    `SELECT k.*, c.name, c.contact_email FROM cases k JOIN companies c ON c.id = k.company_id
+     WHERE k.phase IN ('access_sent','erasure_sent') AND k.closed_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.case_id = k.id AND m.direction = 'in')
+     ORDER BY k.updated_at LIMIT 1`,
+  );
+  if (!k) return { matched: 0, bounces: 0, note: 'Demo: keine offene Anfrage ohne Antwort' };
+  const erasure = k.phase === 'erasure_sent';
+  store.run(
+    `INSERT INTO messages(case_id, direction, kind, from_addr, subject, body, date, status, attachments, source_key)
+     VALUES(?, 'in', 'reply', ?, ?, ?, ?, 'received', ?, ?)`,
+    k.id, k.contact_email || 'privacy@example.com',
+    erasure ? 'AW: Antrag auf Löschung nach Art. 17 DSGVO' : 'AW: Auskunftsersuchen nach Art. 15 DSGVO',
+    erasure
+      ? `Sehr geehrte/r Kund/in,\n\nwir bestätigen die Löschung Ihrer personenbezogenen Daten. Rechnungsdaten bewahren wir aufgrund gesetzlicher Pflichten (§ 147 AO) bis zum Ablauf der Frist gesperrt auf.\n\nIhr Datenschutzteam von ${k.name}`
+      : `Sehr geehrte/r Kund/in,\n\nanbei erhalten Sie die Auskunft nach Art. 15 DSGVO. Wir speichern: Name, E-Mail-Adresse, Bestellhistorie, Newsletter-Einwilligung.\n\nIhr Datenschutzteam von ${k.name}`,
+    nowIso(), JSON.stringify(erasure ? [] : ['Auskunft_Art15.pdf']), `demo:${k.id}:${Date.now()}`,
+  );
+  return { matched: 1, bounces: 0 };
+}

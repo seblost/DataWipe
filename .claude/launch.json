@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "datawipe-demo",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--disable-warning=ExperimentalWarning", "server/demo.js", "--no-open", "--reset"],
+      "port": 4748
+    },
+    {
+      "name": "datawipe",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--disable-warning=ExperimentalWarning", "server/index.js", "--no-open"],
+      "port": 4747
+    }
+  ]
+}

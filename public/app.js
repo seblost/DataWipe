@@ -1,0 +1,951 @@
+// DataWipe – Oberfläche (ohne externe Abhängigkeiten, alles lokal)
+const TOKEN = document.querySelector('meta[name="datawipe-token"]').content;
+const main = document.getElementById('main');
+const app = { settings: {}, profileComplete: false, companies: null };
+const ui = { companyFilter: 'aktiv', companySearch: '', selection: new Set(), caseFilter: 'handlung', caseSelection: new Set() };
+
+// ---------------------------------------------------------------- Hilfsfunktionen
+async function api(method, path, body) {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: { 'x-datawipe-token': TOKEN, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const type = res.headers.get('content-type') || '';
+  const data = type.includes('json') ? await res.json() : await res.text();
+  if (!res.ok) {
+    const err = new Error(data?.error || `Fehler ${res.status}`);
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (['value', 'checked', 'disabled', 'selected', 'open', 'indeterminate'].includes(k)) el[k] = v;
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  const add = (c) => {
+    if (c == null || c === false) return;
+    if (Array.isArray(c)) c.forEach(add);
+    else el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  };
+  kids.forEach(add);
+  return el;
+}
+
+function toast(msg, type = '') {
+  const t = h('div', { class: `toast ${type}` }, msg);
+  document.getElementById('toasts').append(t);
+  setTimeout(() => t.remove(), type === 'bad' ? 7000 : 3800);
+}
+
+function modal({ title, body, actions = [], wide = false, onClose }) {
+  const close = () => { backdrop.remove(); document.removeEventListener('keydown', esc); onClose?.(); };
+  const esc = (e) => { if (e.key === 'Escape') close(); };
+  const foot = actions.length ? h('div', { class: 'modal-foot' }, actions.map((a) => h('button', {
+    class: [a.primary && 'primary', a.danger && 'danger solid'].filter(Boolean).join(' '),
+    onClick: async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try { await a.onClick?.(close); } catch (err) { toast(err.message, 'bad'); } finally { btn.disabled = false; }
+    },
+  }, a.label))) : null;
+  const box = h('div', { class: `modal ${wide ? 'wide' : ''}`, role: 'dialog', 'aria-modal': 'true' },
+    h('div', { class: 'modal-head' }, h('h2', {}, title), h('button', { class: 'small', onClick: close, 'aria-label': 'Schließen' }, '✕')),
+    h('div', { class: 'modal-body' }, body),
+    foot);
+  const backdrop = h('div', { class: 'modal-backdrop', onMousedown: (e) => { if (e.target === backdrop) close(); } }, box);
+  document.body.append(backdrop);
+  document.addEventListener('keydown', esc);
+  box.querySelector('input, textarea, select, button.primary')?.focus();
+  return { close, box };
+}
+
+function confirmDialog(title, message, okLabel = 'OK', { danger = false } = {}) {
+  return new Promise((resolve) => {
+    let answered = false;
+    modal({
+      title,
+      body: typeof message === 'string' ? h('p', {}, message) : message,
+      onClose: () => { if (!answered) resolve(false); },
+      actions: [
+        { label: 'Abbrechen', onClick: (close) => close() },
+        { label: okLabel, primary: !danger, danger, onClick: (close) => { answered = true; resolve(true); close(); } },
+      ],
+    });
+  });
+}
+
+const fmtDate = (iso) => (iso ? new Date(iso).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '–');
+const fmtDateTime = (iso) => (iso ? new Date(iso).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : '–');
+function daysUntil(iso) {
+  const d = Math.ceil((new Date(iso).getTime() - Date.now()) / 864e5);
+  return d;
+}
+function deadlineBadge(c) {
+  if (!c.due_at || !['access_sent', 'erasure_sent'].includes(c.phase) || c.closed_at) return h('span', { class: 'muted' }, '–');
+  const d = daysUntil(c.due_at);
+  if (d < 0) return h('span', { class: 'badge bad', title: fmtDate(c.due_at) }, `${-d} T. überfällig`);
+  if (d <= 7) return h('span', { class: 'badge warn', title: fmtDate(c.due_at) }, `noch ${d} T.`);
+  return h('span', { class: 'badge', title: fmtDate(c.due_at) }, `bis ${fmtDate(c.due_at)}`);
+}
+
+const PHASE_CLASS = {
+  access_draft: 'warn', access_sent: 'info', access_answered: 'ok', erasure_draft: 'warn', erasure_sent: 'info', erasure_confirmed: 'ok', closed: '',
+};
+const PHASE_LABEL = {
+  access_draft: 'Auskunft: Entwurf', access_sent: 'Auskunft angefragt', access_answered: 'Auskunft erhalten',
+  erasure_draft: 'Löschung: Entwurf', erasure_sent: 'Löschung beantragt', erasure_confirmed: 'Löschung bestätigt', closed: 'Geschlossen',
+};
+function phaseBadge(phase, closed) {
+  if (closed && phase !== 'erasure_confirmed') return h('span', { class: 'badge' }, 'Geschlossen');
+  return h('span', { class: `badge ${PHASE_CLASS[phase] || ''}` }, PHASE_LABEL[phase] || phase);
+}
+
+const SOURCE_LABEL = { liste: ['Liste – bitte prüfen', 'warn'], web: ['Web-Suche', 'info'], heuristik: ['Geraten', 'warn'], manuell: ['Manuell', 'ok'], antwort: ['Aus Antwort', 'ok'] };
+function contactCell(c) {
+  if (c.contact_email) {
+    const [lbl, cls] = SOURCE_LABEL[c.contact_source] || ['', ''];
+    return h('div', {}, h('div', { class: 'mono' }, c.contact_email), lbl ? h('span', { class: `badge ${cls}` }, lbl) : null);
+  }
+  if (c.webform_url) return h('span', { class: 'badge info' }, 'Webformular');
+  return h('span', { class: 'badge bad' }, 'Kontakt fehlt');
+}
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast('In die Zwischenablage kopiert', 'ok'); } catch { toast('Kopieren nicht möglich', 'bad'); }
+}
+
+async function downloadCsv() {
+  const res = await fetch('/api/export.csv', { headers: { 'x-datawipe-token': TOKEN } });
+  const blob = await res.blob();
+  const a = h('a', { href: URL.createObjectURL(blob), download: `datawipe-export-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function openReport(ids) {
+  window.open(`/report?t=${encodeURIComponent(TOKEN)}${ids ? `&ids=${ids.join(',')}` : ''}`, '_blank', 'noopener');
+}
+
+/** Startet eine Hintergrundaufgabe und zeigt den Fortschritt an. */
+function runJob(title, start, summarize, { after } = {}) {
+  return new Promise((resolve) => {
+    const bar = h('div');
+    const msg = h('p', {}, 'Wird gestartet …');
+    const log = h('div', { class: 'log', hidden: true });
+    const resultBox = h('div');
+    let done = false;
+    const m = modal({
+      title,
+      body: [msg, h('div', { class: 'progress' }, bar), log, resultBox],
+      actions: [{ label: 'Schließen', onClick: (close) => close() }],
+      onClose: () => { if (done) after?.(); resolve(); },
+    });
+    const poll = async (jobId) => {
+      try {
+        const j = await api('GET', `/jobs/${jobId}`);
+        bar.style.width = `${Math.round((j.progress || 0) * 100)}%`;
+        msg.textContent = j.status === 'running' ? j.message : j.status === 'done' ? 'Fertig.' : 'Fehlgeschlagen.';
+        if (j.log?.length) { log.hidden = false; log.textContent = j.log.join('\n'); log.scrollTop = log.scrollHeight; }
+        if (j.status === 'running') return setTimeout(() => poll(jobId), 700);
+        done = true;
+        if (j.status === 'error') resultBox.replaceChildren(h('div', { class: 'notice bad' }, j.error));
+        else resultBox.replaceChildren(summarize(j.result, m.close));
+      } catch (e) {
+        resultBox.replaceChildren(h('div', { class: 'notice bad' }, e.message));
+      }
+    };
+    start().then((r) => poll(r.jobId)).catch((e) => {
+      done = true;
+      msg.textContent = 'Konnte nicht gestartet werden.';
+      const problems = e.data?.problems;
+      resultBox.replaceChildren(h('div', { class: 'notice bad' }, e.message,
+        problems ? h('ul', {}, problems.map((p) => h('li', {}, `${p.company ? `${p.company}: ` : ''}${p.problem}`))) : null));
+    });
+  });
+}
+
+function syncReplies(after) {
+  return runJob('Postfächer auf Antworten prüfen', () => api('POST', '/sync'), (r) => h('div', { class: `notice ${r.errors?.length ? 'warn' : 'ok'}` },
+    h('p', {}, `${r.matched} neue Antwort(en), ${r.bounces} Unzustellbar-Meldung(en) zugeordnet.`),
+    r.note ? h('p', { class: 'small' }, r.note) : null,
+    r.errors?.length ? h('ul', {}, r.errors.map((e) => h('li', {}, e))) : null), { after });
+}
+
+// ---------------------------------------------------------------- Router
+const routes = [
+  [/^#?\/?$/, 'dashboard', viewDashboard],
+  [/^#\/accounts$/, 'accounts', viewAccounts],
+  [/^#\/companies$/, 'companies', viewCompanies],
+  [/^#\/cases$/, 'cases', viewCases],
+  [/^#\/cases\/(\d+)$/, 'cases', viewCase],
+  [/^#\/settings$/, 'settings', viewSettings],
+];
+
+let renderSeq = 0;
+async function render() {
+  const seq = ++renderSeq;
+  const hash = location.hash || '#/';
+  const route = routes.find(([re]) => re.test(hash)) || routes[0];
+  const params = hash.match(route[0])?.slice(1) || [];
+  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === route[1]));
+  try {
+    const node = await route[2](...params);
+    if (seq !== renderSeq) return;
+    const scroll = window.scrollY;
+    main.replaceChildren(node);
+    if (render.keepScroll) window.scrollTo(0, scroll);
+    render.keepScroll = false;
+  } catch (e) {
+    if (seq !== renderSeq) return;
+    main.replaceChildren(h('div', { class: 'notice bad' }, `Fehler: ${e.message}`));
+  }
+  refreshGlobal();
+}
+const rerender = () => { render.keepScroll = true; return render(); };
+window.addEventListener('hashchange', () => { render.keepScroll = false; render(); });
+
+async function refreshGlobal() {
+  try {
+    const s = await api('GET', '/state');
+    app.settings = s.settings;
+    app.profileComplete = s.profileComplete;
+    app.state = s;
+    const n = s.counts.overdue + s.counts.unreviewed + s.counts.bounced;
+    const b = document.getElementById('badge-cases');
+    b.hidden = !n;
+    b.textContent = n;
+    document.getElementById('demo-badge').hidden = !s.settings.demo;
+  } catch { /* ignorieren */ }
+}
+
+function pageHead(title, subtitle, ...actions) {
+  return h('div', { class: 'page-head' },
+    h('div', {}, h('h1', {}, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null),
+    actions.length ? h('div', { class: 'actions' }, actions) : null);
+}
+
+// ---------------------------------------------------------------- Übersicht
+async function viewDashboard() {
+  const s = await api('GET', '/state');
+  const c = s.counts;
+  const onboarding = !c.accounts || !s.profileComplete || !c.companies;
+  const stat = (num, lbl, href, cls = '') => h('a', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, num), h('div', { class: 'lbl' }, lbl));
+
+  return h('div', {},
+    pageHead('Übersicht', 'Finde heraus, wer deine Daten hat, und lass sie löschen.',
+      c.open ? h('button', { onClick: () => syncReplies(rerender) }, '↻ Auf Antworten prüfen') : null),
+    onboarding ? h('div', { class: 'card' },
+      h('h2', {}, 'So funktioniert DataWipe'),
+      h('ol', { class: 'steps' },
+        h('li', { class: s.profileComplete ? 'done' : '' }, h('a', { href: '#/settings' }, 'Profil anlegen'), ' – dein Name für die Schreiben (bleibt lokal).'),
+        h('li', { class: c.accounts ? 'done' : '' }, h('a', { href: '#/accounts' }, 'Postfach verbinden'), ' – per IMAP/SMTP, z. B. GMX oder WEB.DE.'),
+        h('li', { class: c.companies ? 'done' : '' }, 'Postfach scannen – DataWipe liest nur Absender, Datum und Betreff.'),
+        h('li', {}, h('a', { href: '#/companies' }, 'Unternehmen auswählen'), ' und Auskunft nach Art. 15 DSGVO anfordern.'),
+        h('li', {}, 'Antworten abwarten (Frist: 1 Monat), dann ', h('b', {}, 'Löschung nach Art. 17 DSGVO'), ' beantragen.'),
+      )) : null,
+    h('div', { class: 'stats' },
+      stat(c.companies, 'Unternehmen gefunden', '#/companies'),
+      stat(c.drafts, 'Entwürfe zu prüfen', '#/cases', c.drafts ? 'warn' : ''),
+      stat(c.open, 'Offene Vorgänge', '#/cases'),
+      stat(c.overdue, 'Frist überschritten', '#/cases', c.overdue ? 'bad' : ''),
+      stat(c.unreviewed, 'Neue Antworten', '#/cases', c.unreviewed ? 'warn' : ''),
+      stat(c.done, 'Löschungen bestätigt', '#/cases', c.done ? 'ok' : ''),
+    ),
+    h('div', { class: 'grid grid-2' },
+      h('div', { class: 'card' },
+        h('h2', {}, 'Braucht deine Aufmerksamkeit'),
+        s.attention.length ? h('ul', { class: 'list' }, s.attention.map((k) => h('li', {},
+          h('div', {}, h('a', { href: `#/cases/${k.id}` }, k.company_name), ' ', phaseBadge(k.phase, k.closed_at)),
+          h('div', { class: 'row' },
+            k.unreviewed ? h('span', { class: 'badge warn' }, 'Neue Antwort') : null,
+            k.bounced ? h('span', { class: 'badge bad' }, 'Unzustellbar') : null,
+            k.overdue ? h('span', { class: 'badge bad' }, 'Frist abgelaufen') : null)))) : h('p', { class: 'empty' }, 'Alles erledigt 🎉'),
+      ),
+      h('div', { class: 'card' },
+        h('h2', {}, 'Nächste Fristen'),
+        s.upcoming.length ? h('ul', { class: 'list' }, s.upcoming.map((k) => h('li', {},
+          h('div', {}, h('a', { href: `#/cases/${k.id}` }, k.company_name), h('div', { class: 'small muted' }, PHASE_LABEL[k.phase])),
+          deadlineBadge(k)))) : h('p', { class: 'empty' }, 'Keine laufenden Fristen'),
+      ),
+    ),
+    h('p', { class: 'small muted' }, '🔒 Deine Daten liegen ausschließlich lokal: ', h('span', { class: 'mono' }, s.dataFile)),
+  );
+}
+
+// ---------------------------------------------------------------- Postfächer
+async function viewAccounts() {
+  const accounts = await api('GET', '/accounts');
+  return h('div', {},
+    pageHead('Postfächer', 'Verbinde deine E-Mail-Konten per IMAP (lesen) und SMTP (senden).',
+      h('button', { class: 'primary', onClick: () => accountForm() }, '+ Postfach hinzufügen')),
+    accounts.length ? null : h('div', { class: 'card' }, h('p', { class: 'empty' }, 'Noch kein Postfach verbunden.')),
+    accounts.map((a) => h('div', { class: 'card' },
+      h('div', { class: 'row' },
+        h('div', { class: 'grow' }, h('h2', {}, a.label || a.email), h('div', { class: 'mono muted' }, a.email)),
+        h('button', { class: 'primary', onClick: () => scanAccount(a) }, a.last_scan_at ? '↻ Neue Mails scannen' : '🔍 Postfach scannen'),
+        h('button', { onClick: () => folderDialog(a) }, 'Ordner'),
+        h('button', { onClick: () => accountForm(a) }, 'Bearbeiten'),
+        h('button', { class: 'danger', onClick: () => deleteAccount(a) }, 'Entfernen')),
+      h('hr'),
+      h('dl', { class: 'kv small' },
+        h('dt', {}, 'IMAP'), h('dd', { class: 'mono' }, `${a.imap_host}:${a.imap_port} (${a.imap_secure ? 'SSL/TLS' : 'STARTTLS'})`),
+        h('dt', {}, 'SMTP'), h('dd', { class: 'mono' }, `${a.smtp_host}:${a.smtp_port} (${a.smtp_secure ? 'SSL/TLS' : 'STARTTLS'})`),
+        h('dt', {}, 'Gesendet-Ordner'), h('dd', {}, a.sent_folder || h('span', { class: 'muted' }, 'wird beim Scan erkannt')),
+        h('dt', {}, 'Gescannte Ordner'), h('dd', {}, a.scan_folders ? a.scan_folders.join(', ') : h('span', { class: 'muted' }, 'Standard (alle außer Papierkorb, Spam, Entwürfe, Gesendet)')),
+        h('dt', {}, 'Letzter Scan'), h('dd', {}, fmtDateTime(a.last_scan_at)),
+        h('dt', {}, 'Letzter Abgleich'), h('dd', {}, fmtDateTime(a.last_sync_at)),
+      ),
+      a.last_scan_at ? h('p', { class: 'small muted' }, h('button', { class: 'link', onClick: () => scanAccount(a, true) }, 'Komplett neu scannen'), ' – liest alle Ordner erneut von vorne.') : null,
+    )),
+    h('div', { class: 'notice info small' },
+      h('b', {}, 'Datenschutz: '), 'Zugangsdaten werden nur in der lokalen Datenbank auf diesem Rechner gespeichert (geschützt durch dein Windows-Benutzerkonto). ',
+      'DataWipe verbindet sich ausschließlich mit deinem Mailserver. Beim Scan werden nur Kopfzeilen (Absender, Datum, Betreff) gelesen – keine Mail-Inhalte.'),
+  );
+}
+
+async function scanAccount(a, full = false) {
+  if (full && !(await confirmDialog('Komplett neu scannen?', 'Alle Ordner werden erneut von Anfang an gelesen. Das kann bei großen Postfächern einige Minuten dauern.', 'Neu scannen'))) return;
+  await runJob(`Scanne ${a.email}`, () => api('POST', `/accounts/${a.id}/scan`, { full }), (r, close) => h('div', { class: 'notice ok' },
+    h('p', {}, r.note || `${r.messages} Nachrichten in ${r.folders} Ordner(n) gelesen, ${r.newSenders} neue Absender. Insgesamt ${r.companies} Unternehmen.`),
+    h('button', { class: 'primary', onClick: () => { close(); location.hash = '#/companies'; } }, 'Unternehmen ansehen →')), { after: rerender });
+}
+
+async function deleteAccount(a) {
+  if (!(await confirmDialog('Postfach entfernen?', `Zugangsdaten und Scan-Ergebnisse für ${a.email} werden aus DataWipe entfernt. Deine E-Mails beim Anbieter bleiben unberührt.`, 'Entfernen', { danger: true }))) return;
+  await api('DELETE', `/accounts/${a.id}`);
+  toast('Postfach entfernt');
+  rerender();
+}
+
+async function accountForm(existing) {
+  const { presets } = await api('GET', '/presets');
+  const f = {};
+  const input = (name, type = 'text', value = '', attrs = {}) => (f[name] = h('input', { type, name, value, ...attrs }));
+  const hint = h('div', { class: 'notice small', hidden: true });
+  const result = h('div');
+  const preset = h('select', { onChange: () => applyPreset(preset.value) },
+    presets.map((p) => h('option', { value: p.id }, p.label)));
+  const applyPreset = (id) => {
+    const p = presets.find((x) => x.id === id);
+    if (!p) return;
+    preset.value = id;
+    if (id !== 'custom') {
+      f.imap_host.value = p.imap.host; f.imap_port.value = p.imap.port; f.imap_secure.checked = p.imap.secure;
+      f.smtp_host.value = p.smtp.host; f.smtp_port.value = p.smtp.port; f.smtp_secure.checked = p.smtp.secure;
+    }
+    hint.hidden = !p.hint;
+    hint.textContent = p.hint ? `Hinweis: ${p.hint}` : '';
+  };
+  input('email', 'email', existing?.email || '', {
+    placeholder: 'name@gmx.de', autocomplete: 'off',
+    onChange: async () => {
+      if (!f.username.value || f.username.value === f.username.dataset.auto) { f.username.value = f.email.value; f.username.dataset.auto = f.email.value; }
+      if (!f.label.value) f.label.value = f.email.value;
+      if (existing) return;
+      const r = await api('GET', `/presets?email=${encodeURIComponent(f.email.value)}`);
+      if (r.suggestion) applyPreset(r.suggestion);
+    },
+  });
+  input('label', 'text', existing?.label || '', { placeholder: 'z. B. Privat GMX' });
+  input('username', 'text', existing?.username || '', { autocomplete: 'off' });
+  input('password', 'password', '', { autocomplete: 'new-password', placeholder: existing ? 'unverändert lassen' : '' });
+  input('imap_host', 'text', existing?.imap_host || '');
+  input('imap_port', 'number', existing?.imap_port || 993);
+  f.imap_secure = h('input', { type: 'checkbox', checked: existing ? Boolean(existing.imap_secure) : true });
+  input('smtp_host', 'text', existing?.smtp_host || '');
+  input('smtp_port', 'number', existing?.smtp_port || 587);
+  f.smtp_secure = h('input', { type: 'checkbox', checked: existing ? Boolean(existing.smtp_secure) : false });
+  if (!existing) applyPreset('gmx'); else preset.value = 'custom';
+
+  const values = () => ({
+    id: existing?.id, email: f.email.value, label: f.label.value, username: f.username.value, password: f.password.value,
+    imap_host: f.imap_host.value, imap_port: f.imap_port.value, imap_secure: f.imap_secure.checked,
+    smtp_host: f.smtp_host.value, smtp_port: f.smtp_port.value, smtp_secure: f.smtp_secure.checked,
+  });
+  let sentFolder = existing?.sent_folder || null;
+  const field = (lbl, el, hintText) => h('div', { class: 'field' }, h('label', {}, lbl), el, hintText ? h('div', { class: 'hint' }, hintText) : null);
+
+  modal({
+    title: existing ? 'Postfach bearbeiten' : 'Postfach hinzufügen',
+    wide: true,
+    body: [
+      h('div', { class: 'grid grid-2' },
+        field('E-Mail-Adresse', f.email),
+        field('Anbieter', preset),
+        field('Benutzername', f.username, 'Meist die E-Mail-Adresse'),
+        field('Passwort', f.password, 'Wird nur lokal gespeichert.'),
+        field('Bezeichnung', f.label)),
+      hint,
+      h('details', { open: preset.value === 'custom' },
+        h('summary', { class: 'small muted' }, 'Servereinstellungen'),
+        h('div', { class: 'grid grid-2' },
+          h('div', {}, field('IMAP-Server', f.imap_host), h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Port', f.imap_port)), h('label', { class: 'check' }, f.imap_secure, 'SSL/TLS (sonst STARTTLS)'))),
+          h('div', {}, field('SMTP-Server', f.smtp_host), h('div', { class: 'row' }, h('div', { class: 'grow' }, field('Port', f.smtp_port)), h('label', { class: 'check' }, f.smtp_secure, 'SSL/TLS (sonst STARTTLS)'))))),
+      result,
+    ],
+    actions: [
+      {
+        label: 'Verbindung testen',
+        onClick: async () => {
+          result.replaceChildren(h('p', { class: 'muted' }, 'Teste Verbindung …'));
+          const r = await api('POST', '/accounts/test', values());
+          sentFolder = r.sentFolder || sentFolder;
+          result.replaceChildren(h('div', { class: `notice ${r.imap && r.smtp ? 'ok' : 'bad'}` },
+            h('div', {}, r.imap ? `✓ IMAP: Anmeldung erfolgreich, ${r.folders.length} Ordner gefunden` : `✗ IMAP: ${r.errors.imap}`),
+            h('div', {}, r.smtp ? '✓ SMTP: Anmeldung erfolgreich' : `✗ SMTP: ${r.errors.smtp}`)));
+        },
+      },
+      {
+        label: 'Speichern', primary: true,
+        onClick: async (close) => {
+          const body = { ...values(), sent_folder: sentFolder };
+          if (existing) await api('PUT', `/accounts/${existing.id}`, body);
+          else await api('POST', '/accounts', body);
+          toast('Postfach gespeichert', 'ok');
+          close();
+          rerender();
+        },
+      },
+    ],
+  });
+}
+
+async function folderDialog(a) {
+  const r = await api('GET', `/accounts/${a.id}/folders`);
+  if (!r.folders.length) return toast('Keine Ordner gefunden (Demo-Modus oder Verbindung fehlgeschlagen)');
+  const boxes = r.folders.map((f) => ({ f, el: h('input', { type: 'checkbox', checked: r.selected.includes(f.path) }) }));
+  const sent = h('select', {}, h('option', { value: '' }, '– keiner –'), r.folders.map((f) => h('option', { value: f.path, selected: f.path === r.sentFolder }, f.path)));
+  modal({
+    title: `Ordner für ${a.email}`,
+    body: [
+      h('p', { class: 'muted' }, 'Welche Ordner sollen nach Unternehmen durchsucht werden?'),
+      h('div', {}, boxes.map(({ f, el }) => h('label', { class: 'check' }, el, f.path, f.specialUse ? h('span', { class: 'badge' }, f.specialUse.replace('\\', '')) : null))),
+      h('hr'),
+      h('div', { class: 'field' }, h('label', {}, 'Gesendet-Ordner (Kopie der DSGVO-Anfragen)'), sent),
+    ],
+    actions: [{ label: 'Speichern', primary: true, onClick: async (close) => {
+      await api('PUT', `/accounts/${a.id}`, { scan_folders: boxes.filter((b) => b.el.checked).map((b) => b.f.path), sent_folder: sent.value || null });
+      toast('Gespeichert', 'ok'); close(); rerender();
+    } }],
+  });
+}
+
+// ---------------------------------------------------------------- Unternehmen
+const COMPANY_FILTERS = {
+  aktiv: ['Alle aktiven', (c) => c.status === 'aktiv'],
+  ohne_vorgang: ['Noch nicht angefragt', (c) => c.status === 'aktiv' && !c.last_phase],
+  ohne_kontakt: ['Kontakt fehlt', (c) => c.status === 'aktiv' && !c.contact_email],
+  newsletter: ['Newsletter-Absender', (c) => c.status === 'aktiv' && c.newsletter],
+  offen: ['Mit offenem Vorgang', (c) => Boolean(c.open_case_id)],
+  ignoriert: ['Ignoriert', (c) => c.status === 'ignoriert'],
+  alle: ['Alle', () => true],
+};
+
+async function viewCompanies() {
+  const companies = await api('GET', '/companies');
+  app.companies = companies;
+  for (const id of [...ui.selection]) if (!companies.some((c) => c.id === id)) ui.selection.delete(id);
+  const container = h('div');
+  const tbody = h('tbody');
+  const selbar = h('div');
+  const headCheck = h('input', { type: 'checkbox', 'aria-label': 'Alle auswählen' });
+  const search = h('input', { type: 'search', placeholder: 'Suchen …', value: ui.companySearch });
+  const filter = h('select', {}, Object.entries(COMPANY_FILTERS).map(([k, [lbl]]) => h('option', { value: k, selected: k === ui.companyFilter }, lbl)));
+
+  const visible = () => {
+    const q = ui.companySearch.toLowerCase();
+    return companies.filter(COMPANY_FILTERS[ui.companyFilter][1])
+      .filter((c) => !q || c.name.toLowerCase().includes(q) || c.domains.some((d) => d.includes(q)) || (c.top_display_name || '').toLowerCase().includes(q));
+  };
+
+  const drawSelbar = () => {
+    const n = ui.selection.size;
+    if (!n) return selbar.replaceChildren();
+    const sel = companies.filter((c) => ui.selection.has(c.id));
+    const anyIgnored = sel.some((c) => c.status === 'ignoriert');
+    selbar.replaceChildren(h('div', { class: 'selbar' },
+      h('span', { class: 'count' }, `${n} ausgewählt`),
+      h('button', { class: 'primary', onClick: () => requestAccess(sel) }, '✉ Auskunft anfordern'),
+      app.settings.webLookup ? h('button', { onClick: () => lookupBatch(sel) }, '🔍 Kontakte suchen') : null,
+      h('button', { onClick: () => setStatus(sel, anyIgnored ? 'aktiv' : 'ignoriert') }, anyIgnored ? 'Wieder aktivieren' : 'Ignorieren'),
+      n >= 2 ? h('button', { onClick: () => mergeDialog(sel) }, 'Zusammenführen') : null,
+      h('button', { onClick: () => { ui.selection.clear(); draw(); } }, 'Auswahl aufheben')));
+  };
+
+  const draw = () => {
+    const rows = visible();
+    headCheck.checked = rows.length > 0 && rows.every((c) => ui.selection.has(c.id));
+    headCheck.indeterminate = !headCheck.checked && rows.some((c) => ui.selection.has(c.id));
+    tbody.replaceChildren(...(rows.length ? rows.map((c) => {
+      const cb = h('input', { type: 'checkbox', checked: ui.selection.has(c.id), 'aria-label': `${c.name} auswählen`,
+        onClick: (e) => { e.stopPropagation(); e.target.checked ? ui.selection.add(c.id) : ui.selection.delete(c.id); draw(); } });
+      return h('tr', { class: 'clickable', onClick: () => companyDialog(c.id) },
+        h('td', { onClick: (e) => { e.stopPropagation(); if (e.target !== cb) cb.click(); } }, cb),
+        h('td', {}, h('div', {}, h('b', {}, c.name), c.newsletter ? h('span', { class: 'badge', title: 'Versendet Newsletter' }, ' Newsletter') : null),
+          h('div', { class: 'small muted' }, c.domains.slice(0, 3).join(', ') + (c.domains.length > 3 ? ` +${c.domains.length - 3}` : ''))),
+        h('td', { class: 'num' }, c.mail_count),
+        h('td', { class: 'small' }, fmtDate(c.last_seen)),
+        h('td', {}, contactCell(c)),
+        h('td', {}, c.last_phase ? phaseBadge(c.last_phase, !c.open_case_id) : c.status === 'ignoriert' ? h('span', { class: 'badge' }, 'Ignoriert') : h('span', { class: 'muted' }, '–')));
+    }) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, companies.length ? 'Keine Treffer für diesen Filter.' : 'Noch keine Unternehmen – scanne zuerst ein Postfach.'))]));
+    drawSelbar();
+  };
+
+  headCheck.addEventListener('click', () => {
+    const rows = visible();
+    if (headCheck.checked) rows.forEach((c) => ui.selection.add(c.id)); else rows.forEach((c) => ui.selection.delete(c.id));
+    draw();
+  });
+  search.addEventListener('input', () => { ui.companySearch = search.value; draw(); });
+  filter.addEventListener('change', () => { ui.companyFilter = filter.value; draw(); });
+
+  container.append(
+    pageHead('Unternehmen', `${companies.filter((c) => c.status === 'aktiv').length} Unternehmen haben dir geschrieben – sie kennen also mindestens deine E-Mail-Adresse.`),
+    h('div', { class: 'toolbar' }, search, filter,
+      h('span', { class: 'muted small' }, 'Tipp: Wähle Unternehmen aus, deren Dienste du nicht mehr nutzt.')),
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, headCheck), h('th', {}, 'Unternehmen'), h('th', { class: 'num' }, 'Mails'), h('th', {}, 'Zuletzt'), h('th', {}, 'Datenschutz-Kontakt'), h('th', {}, 'Status'))),
+      tbody)),
+    selbar);
+  draw();
+  return container;
+}
+
+async function setStatus(sel, status) {
+  await api('POST', '/companies/status', { ids: sel.map((c) => c.id), status });
+  ui.selection.clear();
+  toast(status === 'ignoriert' ? 'Ausgeblendet – unter Filter „Ignoriert“ wieder zu finden' : 'Wieder aktiviert');
+  rerender();
+}
+
+async function requestAccess(sel) {
+  const already = sel.filter((c) => c.open_case_id);
+  const todo = sel.filter((c) => !c.open_case_id);
+  const noContact = todo.filter((c) => !c.contact_email);
+  if (!todo.length) return toast('Für alle ausgewählten Unternehmen läuft bereits ein Vorgang');
+  const ok = await confirmDialog('Auskunft nach Art. 15 DSGVO anfordern', h('div', {},
+    h('p', {}, `Für ${todo.length} Unternehmen wird ein Auskunftsersuchen als `, h('b', {}, 'Entwurf'), ' angelegt. Du prüfst jeden Entwurf, bevor etwas versendet wird.'),
+    already.length ? h('p', { class: 'small muted' }, `${already.length} Unternehmen mit laufendem Vorgang werden übersprungen.`) : null,
+    noContact.length ? h('div', { class: 'notice warn small' }, `Bei ${noContact.length} Unternehmen fehlt noch die Datenschutz-Adresse (${noContact.slice(0, 5).map((c) => c.name).join(', ')}${noContact.length > 5 ? ' …' : ''}). Du kannst sie im Entwurf ergänzen oder vorher „Kontakte suchen“.`) : null,
+    !app.profileComplete ? h('div', { class: 'notice bad small' }, 'Dein Name fehlt noch im Profil – bitte vor dem Versand ergänzen.') : null),
+  'Entwürfe anlegen');
+  if (!ok) return;
+  const r = await api('POST', '/cases', { companyIds: todo.map((c) => c.id) });
+  ui.selection.clear();
+  ui.caseFilter = 'entwuerfe';
+  toast(`${r.created.length} Entwürfe angelegt`, 'ok');
+  location.hash = '#/cases';
+}
+
+function lookupBatch(sel) {
+  const list = sel.filter((c) => !c.contact_email);
+  if (!list.length) return toast('Alle ausgewählten Unternehmen haben bereits einen Kontakt');
+  return runJob(`Kontakte suchen (${list.length})`, () => api('POST', '/companies/lookup-batch', { ids: list.map((c) => c.id) }),
+    (r) => h('div', { class: 'notice ok' }, `${r.found} von ${r.total} Adressen gefunden. Unklare Fälle bitte im Unternehmen einzeln prüfen.`),
+    { after: rerender });
+}
+
+function mergeDialog(sel) {
+  let target = sel.slice().sort((a, b) => b.mail_count - a.mail_count)[0].id;
+  modal({
+    title: 'Unternehmen zusammenführen',
+    body: [h('p', { class: 'muted' }, 'Gehören mehrere Einträge zum selben Unternehmen (z. B. verschiedene Domains)? Wähle den Haupteintrag:'),
+      sel.map((c) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'target', checked: c.id === target, onChange: () => { target = c.id; } }), `${c.name} (${c.domains.join(', ')})`))],
+    actions: [{ label: 'Zusammenführen', primary: true, onClick: async (close) => {
+      await api('POST', '/companies/merge', { targetId: target, sourceIds: sel.map((c) => c.id).filter((id) => id !== target) });
+      ui.selection.clear(); close(); toast('Zusammengeführt', 'ok'); rerender();
+    } }],
+  });
+}
+
+async function companyDialog(id) {
+  const c = await api('GET', `/companies/${id}`);
+  const name = h('input', { type: 'text', value: c.name });
+  const email = h('input', { type: 'email', value: c.contact_email || '', placeholder: 'datenschutz@…' });
+  const webform = h('input', { type: 'text', value: c.webform_url || '', placeholder: 'https://… (optional)' });
+  const note = h('input', { type: 'text', value: c.note || '' });
+  const candBox = h('div');
+  let chosenSource = c.contact_source;
+  let chosenUrl = c.contact_url;
+  const openCase = c.cases.find((k) => !k.closed_at);
+
+  const cand = (x) => h('div', { class: 'cand' },
+    h('div', {}, h('div', { class: 'mono' }, x.email), h('div', { class: 'src' }, x.label)),
+    h('button', { class: 'small', onClick: () => { email.value = x.email; chosenSource = x.source; chosenUrl = x.url; toast('Übernommen – zum Speichern „Speichern“ klicken'); } }, 'Übernehmen'));
+  const showCands = (list, extra) => candBox.replaceChildren(...(extra ? [extra] : []), ...list.map(cand));
+  showCands(c.heuristics, h('p', { class: 'small muted' }, 'Vorschläge (geraten, nicht geprüft):'));
+
+  const doLookup = async (btn) => {
+    btn.disabled = true;
+    candBox.replaceChildren(h('p', { class: 'muted' }, `Durchsuche öffentliche Seiten von ${c.domains[0]} …`));
+    try {
+      const r = await api('POST', `/companies/${id}/lookup`);
+      const head = h('p', { class: 'small muted' }, r.candidates.length ? `Gefunden auf ${r.pages.length} Seite(n):` : `Keine Adresse gefunden${r.errors.length ? ` (${r.errors[0]})` : ''}. Prüfe die Datenschutzerklärung manuell.`);
+      showCands([...r.candidates, ...r.heuristics], head);
+    } catch (e) { candBox.replaceChildren(h('div', { class: 'notice bad' }, e.message)); }
+    btn.disabled = false;
+  };
+
+  modal({
+    title: c.name,
+    wide: true,
+    body: [
+      h('div', { class: 'grid grid-2' },
+        h('div', {},
+          h('div', { class: 'field' }, h('label', {}, 'Name'), name),
+          h('div', { class: 'field' }, h('label', {}, 'Datenschutz-Kontakt (E-Mail)'), email,
+            h('div', { class: 'hint' }, c.contact_url ? h('span', {}, 'Quelle: ', h('a', { href: c.contact_url, target: '_blank', rel: 'noopener noreferrer' }, c.contact_url)) : 'Die Adresse findest du meist in der Datenschutzerklärung oder im Impressum.')),
+          h('div', { class: 'field' }, h('label', {}, 'Webformular (falls das Unternehmen eines verlangt)'), webform),
+          h('div', { class: 'field' }, h('label', {}, 'Notiz'), note),
+          h('dl', { class: 'kv small' },
+            h('dt', {}, 'Domains'), h('dd', {}, c.domains.join(', ')),
+            h('dt', {}, 'Sprache'), h('dd', {}, c.language === 'de' ? 'Deutsch' : 'Englisch'))),
+        h('div', {},
+          h('div', { class: 'row' }, h('h3', { class: 'grow' }, 'Kontakt ermitteln'),
+            app.settings.webLookup ? h('button', { class: 'small', onClick: (e) => doLookup(e.currentTarget) }, '🔍 Web-Suche') : h('span', { class: 'small muted' }, 'Web-Suche deaktiviert')),
+          app.settings.webLookup ? h('p', { class: 'small muted' }, `Ruft nur öffentliche Seiten von ${c.domains[0] || 'der Domain'} ab – ohne persönliche Daten.`) : null,
+          candBox)),
+      h('hr'),
+      h('h3', {}, 'Absender in deinen Postfächern'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'small' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Absender'), h('th', {}, 'Postfach'), h('th', { class: 'num' }, 'Mails'), h('th', {}, 'Zeitraum'), h('th', {}, 'Letzter Betreff'))),
+        h('tbody', {}, c.senders.map((s) => h('tr', {},
+          h('td', {}, h('div', {}, s.display_name || ''), h('div', { class: 'mono muted' }, s.address)),
+          h('td', { class: 'mono' }, s.account_email), h('td', { class: 'num' }, s.count),
+          h('td', {}, `${fmtDate(s.first_seen)} – ${fmtDate(s.last_seen)}`), h('td', {}, s.last_subject || '')))))),
+    ],
+    actions: [
+      { label: c.status === 'ignoriert' ? 'Wieder aktivieren' : 'Ignorieren', onClick: async (close) => {
+        await api('PATCH', `/companies/${id}`, { status: c.status === 'ignoriert' ? 'aktiv' : 'ignoriert' }); close(); rerender();
+      } },
+      openCase
+        ? { label: 'Vorgang öffnen', onClick: (close) => { close(); location.hash = `#/cases/${openCase.id}`; } }
+        : { label: 'Auskunft anfordern', onClick: async (close) => {
+          await save(); close();
+          const r = await api('POST', '/cases', { companyIds: [id] });
+          if (r.created[0]) location.hash = `#/cases/${r.created[0]}`; else toast(r.skipped[0]?.reason || 'Nicht möglich', 'bad');
+        } },
+      { label: 'Speichern', primary: true, onClick: async (close) => { await save(); toast('Gespeichert', 'ok'); close(); rerender(); } },
+    ],
+  });
+
+  async function save() {
+    const changedEmail = email.value.trim().toLowerCase() !== (c.contact_email || '');
+    await api('PATCH', `/companies/${id}`, {
+      name: name.value, note: note.value, webform_url: webform.value.trim() || null,
+      ...(changedEmail ? { contact_email: email.value, contact_source: chosenSource && chosenSource !== c.contact_source ? chosenSource : 'manuell', contact_url: chosenUrl } : {}),
+    });
+  }
+}
+
+// ---------------------------------------------------------------- Anfragen
+const CASE_FILTERS = {
+  handlung: ['Handlungsbedarf', (k) => !k.closed_at && (k.overdue || k.unreviewed || k.bounced || k.phase === 'access_answered')],
+  entwuerfe: ['Entwürfe', (k) => !k.closed_at && k.draftIds.length > 0],
+  laufend: ['Warten auf Antwort', (k) => !k.closed_at && ['access_sent', 'erasure_sent'].includes(k.phase) && !k.overdue],
+  abgeschlossen: ['Abgeschlossen', (k) => Boolean(k.closed_at)],
+  alle: ['Alle', () => true],
+};
+
+async function viewCases() {
+  const cases = await api('GET', '/cases');
+  const counts = Object.fromEntries(Object.entries(CASE_FILTERS).map(([k, [, fn]]) => [k, cases.filter(fn).length]));
+  if (!counts[ui.caseFilter] && ui.caseFilter !== 'alle') {
+    ui.caseFilter = ['handlung', 'entwuerfe', 'laufend', 'abgeschlossen'].find((k) => counts[k]) || 'alle';
+  }
+  const rows = cases.filter(CASE_FILTERS[ui.caseFilter][1]);
+  const isDrafts = ui.caseFilter === 'entwuerfe';
+  for (const id of [...ui.caseSelection]) if (!rows.some((k) => k.id === id)) ui.caseSelection.delete(id);
+
+  const tabs = h('div', { class: 'toolbar' }, Object.entries(CASE_FILTERS).map(([k, [lbl]]) => h('button', {
+    class: k === ui.caseFilter ? 'primary small' : 'small', onClick: () => { ui.caseFilter = k; ui.caseSelection.clear(); rerender(); },
+  }, `${lbl} (${counts[k]})`)));
+
+  const sendSelected = async () => {
+    const msgIds = rows.filter((k) => ui.caseSelection.has(k.id)).flatMap((k) => k.draftIds);
+    await sendFlow(msgIds);
+  };
+
+  return h('div', {},
+    pageHead('Anfragen', 'Stufe 1: Auskunft (Art. 15) · Stufe 2: Löschung (Art. 17) · Frist jeweils 1 Monat',
+      h('button', { onClick: () => syncReplies(rerender) }, '↻ Auf Antworten prüfen'),
+      h('button', { onClick: downloadCsv }, 'CSV-Export'),
+      h('button', { onClick: () => openReport() }, 'Nachweis (PDF)')),
+    tabs,
+    isDrafts && rows.length ? h('div', { class: 'notice info small' }, 'Prüfe die Entwürfe (Klick auf die Zeile), wähle sie aus und sende sie gesammelt. Nichts wird ohne deine Freigabe versendet.') : null,
+    h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {},
+        h('th', {}, isDrafts ? h('input', { type: 'checkbox', 'aria-label': 'Alle auswählen', checked: rows.length > 0 && rows.every((k) => ui.caseSelection.has(k.id)),
+          onClick: (e) => { rows.forEach((k) => (e.target.checked ? ui.caseSelection.add(k.id) : ui.caseSelection.delete(k.id))); rerender(); } }) : ''),
+        h('th', {}, 'Unternehmen'), h('th', {}, 'Status'), h('th', {}, 'Empfänger'), h('th', {}, 'Frist'), h('th', {}, 'Hinweise'))),
+      h('tbody', {}, rows.length ? rows.map((k) => h('tr', { class: 'clickable', onClick: () => { location.hash = `#/cases/${k.id}`; } },
+        h('td', { onClick: (e) => { if (!isDrafts) return; e.stopPropagation(); if (e.target.tagName !== 'INPUT') e.currentTarget.querySelector('input')?.click(); } },
+          isDrafts ? h('input', { type: 'checkbox', checked: ui.caseSelection.has(k.id), 'aria-label': `${k.company_name} auswählen`, onClick: (e) => {
+            e.stopPropagation(); e.target.checked ? ui.caseSelection.add(k.id) : ui.caseSelection.delete(k.id); rerender();
+          } }) : ''),
+        h('td', {}, h('b', {}, k.company_name), h('div', { class: 'small muted' }, k.account_email || '')),
+        h('td', {}, phaseBadge(k.phase, k.closed_at)),
+        h('td', { class: 'mono small' }, k.contact_email || h('span', { class: 'badge bad' }, 'fehlt')),
+        h('td', {}, deadlineBadge(k)),
+        h('td', {}, h('div', { class: 'row' },
+          k.unreviewed ? h('span', { class: 'badge warn' }, `${k.unreviewed} neue Antwort`) : null,
+          k.bounced ? h('span', { class: 'badge bad' }, 'Unzustellbar') : null,
+          k.reminder_count ? h('span', { class: 'badge' }, `${k.reminder_count}× erinnert`) : null,
+          k.complained_at ? h('span', { class: 'badge' }, 'Beschwerde') : null,
+          k.phase === 'access_answered' && !k.closed_at ? h('span', { class: 'badge info' }, 'Löschung beantragen') : null))))
+        : h('tr', {}, h('td', { colspan: 6, class: 'empty' }, cases.length ? 'Keine Vorgänge in dieser Ansicht.' : h('span', {}, 'Noch keine Anfragen. ', h('a', { href: '#/companies' }, 'Unternehmen auswählen →'))))))),
+    isDrafts && ui.caseSelection.size ? h('div', { class: 'selbar' },
+      h('span', { class: 'count' }, `${ui.caseSelection.size} ausgewählt`),
+      h('button', { class: 'primary', onClick: sendSelected }, '✉ Prüfen & senden'),
+      h('button', { onClick: () => { ui.caseSelection.clear(); rerender(); } }, 'Auswahl aufheben')) : null,
+  );
+}
+
+async function sendFlow(msgIds, after = rerender) {
+  if (!msgIds.length) return toast('Keine sendebereiten Entwürfe ausgewählt');
+  const { problems } = await api('POST', '/send/check', { ids: msgIds });
+  if (problems.length) {
+    return modal({
+      title: 'Bitte zuerst ergänzen',
+      body: h('div', { class: 'notice warn' }, h('ul', {}, problems.map((p) => h('li', {}, `${p.company ? `${p.company}: ` : ''}${p.problem}`)))),
+      actions: [{ label: 'OK', primary: true, onClick: (c) => c() }],
+    });
+  }
+  const delay = app.settings.sendDelaySec;
+  const ok = await confirmDialog('Jetzt versenden?', h('div', {},
+    h('p', {}, `${msgIds.length} E-Mail(s) werden über dein Postfach versendet und im Gesendet-Ordner abgelegt.`),
+    msgIds.length > 1 && delay && !app.settings.demo ? h('p', { class: 'small muted' }, `Zwischen den Mails wartet DataWipe ${delay} Sekunden (Schutz vor Versandlimits des Anbieters). Dauer ca. ${Math.ceil((msgIds.length - 1) * delay / 60)} Min.`) : null,
+    app.settings.demo ? h('div', { class: 'notice warn small' }, 'Demo-Modus: Der Versand wird nur simuliert.') : null,
+    h('p', { class: 'small muted' }, 'Ab dem Versand läuft die Monatsfrist nach Art. 12 Abs. 3 DSGVO.')), 'Senden');
+  if (!ok) return;
+  ui.caseSelection.clear();
+  await runJob('Versand', () => api('POST', '/send', { ids: msgIds }), (r) => h('div', { class: `notice ${r.failed ? 'warn' : 'ok'}` },
+    `${r.sent} gesendet${r.failed ? `, ${r.failed} fehlgeschlagen – Details im Protokoll oben und im jeweiligen Vorgang.` : '.'}`), { after });
+}
+
+// ---------------------------------------------------------------- Vorgang
+const ACTION_LABEL = {
+  start_erasure: ['🗑 Löschung beantragen (Stufe 2)', 'primary'],
+  mark_answered: ['✓ Auskunft als erhalten markieren', ''],
+  confirm_erasure: ['✓ Löschung als bestätigt markieren', 'primary'],
+  reminder: ['⏰ Erinnerung mit Nachfrist erstellen', 'primary'],
+  complaint: ['⚖ Beschwerde vorbereiten', ''],
+  resend: ['✉ Erneut senden (neue Adresse)', 'primary'],
+  close: ['Vorgang schließen', ''],
+  reopen: ['Wieder öffnen', ''],
+};
+
+async function viewCase(id) {
+  const k = await api('GET', `/cases/${id}`);
+  const order = ['access_sent', 'access_answered', 'erasure_sent', 'erasure_confirmed'];
+  const phaseIndex = { access_draft: -1, access_sent: 0, access_answered: 1, erasure_draft: 1, erasure_sent: 2, erasure_confirmed: 3 }[k.phase] ?? -1;
+  const stepLabels = ['Auskunft angefragt', 'Auskunft erhalten', 'Löschung beantragt', 'Löschung bestätigt'];
+
+  const doAction = async (action) => {
+    if (action === 'close' && !(await confirmDialog('Vorgang schließen?', 'Offene Entwürfe werden verworfen. Fristen werden nicht mehr überwacht. Du kannst den Vorgang später wieder öffnen.', 'Schließen'))) return;
+    if (action === 'start_erasure' && k.phase === 'access_sent' && !(await confirmDialog('Löschung ohne Auskunft beantragen?', 'Die Frist für die Auskunft ist abgelaufen, ohne dass du sie als erhalten markiert hast. Du kannst trotzdem direkt die Löschung beantragen – oder zuerst eine Erinnerung senden.', 'Löschung beantragen'))) return;
+    const r = await api('POST', `/cases/${id}/action`, { action });
+    if (r.complaint) return complaintDialog(r.complaint);
+    rerender();
+  };
+
+  const notices = [];
+  if (k.bounced) notices.push(h('div', { class: 'notice bad' }, h('b', {}, 'Unzustellbar: '), 'Die letzte Nachricht kam zurück. Prüfe die Kontaktadresse (', h('button', { class: 'link', onClick: () => companyDialog(k.company.id).then(() => {}) }, 'Unternehmen bearbeiten'), ') und sende erneut.'));
+  if (k.overdue) notices.push(h('div', { class: 'notice warn' }, h('b', {}, 'Frist abgelaufen '), `(${fmtDate(k.due_at)}). `,
+    k.reminder_count ? 'Auch die Nachfrist ist verstrichen – du kannst Beschwerde bei der Aufsichtsbehörde einlegen.' : 'Sende eine Erinnerung mit Nachfrist. Danach kannst du dich bei der Aufsichtsbehörde beschweren.'));
+  if (k.unreviewed) notices.push(h('div', { class: 'notice info' }, h('b', {}, 'Neue Antwort eingegangen. '),
+    k.phase === 'access_sent' ? 'Ist die Auskunft vollständig? Dann markiere sie als erhalten und beantrage die Löschung. Eine reine Eingangsbestätigung stoppt die Frist nicht.' : 'Bestätigt das Unternehmen die Löschung? Dann markiere den Vorgang als abgeschlossen.'));
+  if (k.phase === 'access_answered' && !k.closed_at) notices.push(h('div', { class: 'notice ok' }, 'Auskunft erhalten. Nächster Schritt: Löschung beantragen.'));
+  if (k.company.webform_url && k.draftIds.length) notices.push(h('div', { class: 'notice info' },
+    'Dieses Unternehmen nimmt Datenschutzanfragen bevorzugt über ein ', h('a', { href: k.company.webform_url, target: '_blank', rel: 'noopener noreferrer' }, 'Webformular'),
+    ' entgegen. Kopiere den Text, reiche ihn dort ein und markiere den Entwurf anschließend als „manuell gesendet“ – so wird die Frist trotzdem überwacht.'));
+
+  return h('div', {},
+    h('p', {}, h('a', { href: '#/cases' }, '← Alle Anfragen')),
+    pageHead(k.company.name, null, ...k.actions.map((a) => h('button', { class: ACTION_LABEL[a]?.[1] || '', onClick: () => doAction(a) }, ACTION_LABEL[a]?.[0] || a))),
+    h('div', { class: 'card' },
+      h('div', { class: 'row' },
+        phaseBadge(k.phase, k.closed_at),
+        k.due_at && ['access_sent', 'erasure_sent'].includes(k.phase) && !k.closed_at ? h('span', {}, 'Frist: ', h('b', {}, fmtDate(k.due_at)), ' ', daysUntil(k.due_at) <= 7 ? deadlineBadge(k) : null) : null,
+        h('span', { class: 'muted small grow' }, `Postfach: ${k.account_email || '–'} · Kontakt: ${k.company.contact_email || 'fehlt'}`),
+        h('button', { class: 'small', onClick: () => companyDialog(k.company.id) }, 'Unternehmen'),
+        h('button', { class: 'small', onClick: () => openReport([k.id]) }, 'Nachweis')),
+      h('div', { class: 'stepper' }, stepLabels.map((lbl, i) => h('div', { class: `st ${i < phaseIndex || (i === phaseIndex && k.phase === 'erasure_confirmed') ? 'done' : i === phaseIndex ? 'current' : ''}` }, lbl))),
+      k.closed_at ? h('p', { class: 'small muted' }, `Abgeschlossen am ${fmtDate(k.closed_at)}: ${k.close_reason || ''}`) : null),
+    notices,
+    h('div', { class: 'timeline' }, k.messages.map((m) => messageCard(k, m))),
+  );
+}
+
+function messageCard(k, m) {
+  const KIND = { access: 'Auskunftsersuchen (Art. 15)', erasure: 'Löschantrag (Art. 17)', reminder: 'Erinnerung', reply: 'Antwort', bounce: 'Unzustellbar' };
+  if (m.direction === 'out' && ['draft', 'failed'].includes(m.status)) return draftEditor(k, m, KIND[m.kind]);
+  if (m.direction === 'out') {
+    return h('details', { class: `msg out ${m.status === 'bounced' ? 'bounce' : ''}` },
+      h('summary', { class: 'msg-head' },
+        h('div', {}, h('b', {}, `↑ ${KIND[m.kind]}`), ' ', h('span', { class: 'muted small' }, `an ${m.to_addr} · ${fmtDateTime(m.date)}`)),
+        h('div', { class: 'row' },
+          m.status === 'queued' ? h('span', { class: 'badge warn' }, 'In Warteschlange') : null,
+          m.status === 'sent' ? h('span', { class: 'badge ok' }, m.manual ? 'Manuell gesendet' : 'Gesendet') : null,
+          m.status === 'bounced' ? h('span', { class: 'badge bad' }, 'Unzustellbar') : null,
+          h('span', { class: 'small muted' }, 'Details ▾'))),
+      h('div', { class: 'msg-body' }, h('p', {}, h('b', {}, m.subject)), h('pre', {}, m.body),
+        m.message_id ? h('p', { class: 'small muted mono' }, `Message-ID: ${m.message_id}`) : null));
+  }
+  const isBounce = m.kind === 'bounce';
+  return h('details', { class: `msg in ${isBounce ? 'bounce' : ''}`, open: !m.reviewed },
+    h('summary', { class: 'msg-head' },
+      h('div', {}, h('b', {}, `↓ ${KIND[m.kind]}`), ' ', h('span', { class: 'muted small' }, `von ${m.from_addr} · ${fmtDateTime(m.date)}`)),
+      h('div', { class: 'row' },
+        !m.reviewed ? h('span', { class: 'badge warn' }, 'Neu') : null,
+        m.auto_reply ? h('span', { class: 'badge', title: 'Automatische Antwort – stoppt die Frist nicht' }, 'Automatische Antwort') : null)),
+    h('div', { class: 'msg-body' },
+      h('p', {}, h('b', {}, m.subject)),
+      h('pre', {}, m.body || '(kein Textinhalt)'),
+      m.attachments.length ? h('p', { class: 'small' }, '📎 Anhänge: ', m.attachments.join(', '), h('span', { class: 'muted' }, ' – öffne sie in deinem Mailprogramm.')) : null,
+      h('div', { class: 'row' },
+        !m.reviewed ? h('button', { class: 'small', onClick: async () => { await api('PATCH', `/messages/${m.id}`, { reviewed: true }); rerender(); } }, 'Als gelesen markieren') : null,
+        h('button', { class: 'small', onClick: () => copyText(m.body || '') }, 'Text kopieren'))));
+}
+
+function draftEditor(k, m, kindLabel) {
+  const to = h('input', { type: 'email', value: m.to_addr || '', placeholder: 'datenschutz@…' });
+  const subject = h('input', { type: 'text', value: m.subject || '' });
+  const body = h('textarea', { value: m.body || '', rows: 22 });
+  const dirty = () => to.value !== (m.to_addr || '') || subject.value !== m.subject || body.value !== m.body;
+  const save = async () => {
+    if (dirty()) await api('PATCH', `/messages/${m.id}`, { to_addr: to.value, subject: subject.value, body: body.value });
+  };
+  const regenerate = async (lang) => {
+    if (dirty() && !(await confirmDialog('Text neu erzeugen?', 'Deine Änderungen am Text gehen dabei verloren.', 'Neu erzeugen'))) return;
+    if (to.value !== (m.to_addr || '')) await api('PATCH', `/messages/${m.id}`, { to_addr: to.value });
+    await api('POST', `/messages/${m.id}/regenerate`, { lang });
+    rerender();
+  };
+  const manual = () => {
+    const date = h('input', { type: 'date', value: new Date().toISOString().slice(0, 10) });
+    modal({
+      title: 'Als manuell gesendet markieren',
+      body: [h('p', {}, 'Du hast die Anfrage selbst eingereicht (Webformular, Post oder anderes Mailprogramm)? Gib das Datum an – ab dann läuft die Frist.'),
+        h('div', { class: 'field' }, h('label', {}, 'Gesendet am'), date)],
+      actions: [{ label: 'Markieren', primary: true, onClick: async (close) => {
+        await save();
+        await api('POST', `/messages/${m.id}/manual-sent`, { date: new Date(`${date.value}T12:00:00`).toISOString() });
+        close(); toast('Als gesendet markiert', 'ok'); rerender();
+      } }],
+    });
+  };
+  return h('div', { class: 'msg draft' },
+    h('div', { class: 'msg-head' },
+      h('div', {}, h('b', {}, `✎ Entwurf: ${kindLabel}`), ' ', m.status === 'failed' ? h('span', { class: 'badge bad' }, 'Versand fehlgeschlagen') : null),
+      h('div', { class: 'row' },
+        h('span', { class: 'small muted' }, 'Sprache:'),
+        h('button', { class: `small ${k.language === 'de' ? 'primary' : ''}`, onClick: () => regenerate('de') }, 'DE'),
+        h('button', { class: `small ${k.language === 'en' ? 'primary' : ''}`, onClick: () => regenerate('en') }, 'EN'))),
+    h('div', { class: 'msg-body' },
+      m.error ? h('div', { class: 'notice bad small' }, m.error) : null,
+      h('div', { class: 'grid grid-2' },
+        h('div', { class: 'field' }, h('label', {}, 'An'), to),
+        h('div', { class: 'field' }, h('label', {}, 'Betreff'), subject)),
+      h('div', { class: 'field' }, h('label', {}, 'Text'), body),
+      h('div', { class: 'row' },
+        h('button', { class: 'primary', onClick: async () => { await save(); await sendFlow([m.id]); } }, '✉ Senden …'),
+        h('button', { onClick: async () => { await save(); toast('Gespeichert', 'ok'); rerender(); } }, 'Speichern'),
+        h('button', { onClick: () => copyText(`${subject.value}\n\n${body.value}`) }, 'Text kopieren'),
+        h('button', { onClick: manual }, 'Als manuell gesendet markieren'),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'danger', onClick: async () => {
+          if (!(await confirmDialog('Entwurf verwerfen?', 'Der Entwurf wird gelöscht.', 'Verwerfen', { danger: true }))) return;
+          await api('DELETE', `/messages/${m.id}`);
+          if (k.messages.length === 1) location.hash = '#/cases'; else rerender();
+        } }, 'Verwerfen'))));
+}
+
+function complaintDialog(c) {
+  const text = h('textarea', { value: c.text, rows: 20 });
+  modal({
+    title: 'Beschwerde bei der Aufsichtsbehörde (Art. 77 DSGVO)',
+    wide: true,
+    body: [
+      c.authority
+        ? h('div', { class: 'notice info' }, 'Zuständig für deinen Wohnsitz: ', h('b', {}, c.authority.name), ' – ', h('a', { href: c.authority.url, target: '_blank', rel: 'noopener noreferrer' }, c.authority.url),
+          h('div', { class: 'small' }, 'Die meisten Behörden bieten ein Online-Beschwerdeformular. Füge den Text dort ein und hänge den Nachweis (PDF) an.'))
+        : h('div', { class: 'notice warn' }, 'Hinterlege dein Bundesland im Profil, damit DataWipe die zuständige Behörde anzeigen kann.'),
+      h('div', { class: 'field' }, h('label', {}, 'Beschwerdetext (anpassbar)'), text),
+    ],
+    actions: [
+      { label: 'Nachweis (PDF) öffnen', onClick: () => openReport() },
+      { label: 'Text kopieren', primary: true, onClick: () => copyText(text.value) },
+    ],
+    onClose: rerender,
+  });
+}
+
+// ---------------------------------------------------------------- Einstellungen
+async function viewSettings() {
+  const [{ profile, authorities }, settings, state] = await Promise.all([api('GET', '/profile'), api('GET', '/settings'), api('GET', '/state')]);
+  const p = {};
+  const inp = (k, attrs = {}) => (p[k] = h('input', { type: 'text', value: profile[k] || '', ...attrs }));
+  const stateSel = h('select', {}, h('option', { value: '' }, '– bitte wählen –'), authorities.map((a) => h('option', { value: a, selected: a === profile.state }, a)));
+  const web = h('input', { type: 'checkbox', checked: settings.webLookup });
+  const delay = h('input', { type: 'number', min: 0, max: 300, value: settings.sendDelaySec });
+  const remind = h('input', { type: 'number', min: 7, max: 60, value: settings.reminderDays });
+  const wipeInput = h('input', { type: 'text', placeholder: 'ALLES LÖSCHEN' });
+  const field = (lbl, el, hint) => h('div', { class: 'field' }, h('label', {}, lbl), el, hint ? h('div', { class: 'hint' }, hint) : null);
+
+  return h('div', {},
+    pageHead('Profil & Einstellungen'),
+    h('div', { class: 'grid grid-2' },
+      h('div', { class: 'card' },
+        h('h2', {}, 'Dein Profil'),
+        h('p', { class: 'small muted' }, 'Wird nur in deine DSGVO-Schreiben eingefügt. Gib möglichst wenig an – das Unternehmen soll dich identifizieren können, aber keine neuen Daten erhalten.'),
+        field('Name *', inp('name', { placeholder: 'Vor- und Nachname' })),
+        field('Straße und Hausnummer', inp('street'), 'Optional – nur angeben, wenn das Unternehmen deine Anschrift kennt (z. B. Lieferadresse).'),
+        h('div', { class: 'grid grid-2' }, field('PLZ', inp('zip')), field('Ort', inp('city'))),
+        field('Land', inp('country')),
+        field('Bundesland (für die Aufsichtsbehörde)', stateSel),
+        h('button', { class: 'primary', onClick: async () => {
+          const body = Object.fromEntries(Object.entries(p).map(([k, el]) => [k, el.value]));
+          body.state = stateSel.value;
+          if (!body.name.trim()) return toast('Bitte einen Namen angeben', 'bad');
+          await api('PUT', '/profile', body);
+          toast('Profil gespeichert', 'ok');
+          refreshGlobal();
+        } }, 'Profil speichern')),
+      h('div', {},
+        h('div', { class: 'card' },
+          h('h2', {}, 'Einstellungen'),
+          h('div', { class: 'field' }, h('label', { class: 'check' }, web, 'Web-Suche nach Datenschutz-Kontakten erlauben'),
+            h('div', { class: 'hint' }, 'Ruft auf Klick nur öffentliche Webseiten des Unternehmens ab. Es werden keine persönlichen Daten übertragen. Deaktiviert: DataWipe verbindet sich ausschließlich mit deinem Mailserver.')),
+          field('Pause zwischen E-Mails beim Versand (Sekunden)', delay, 'Schützt vor Versandlimits und Spam-Sperren deines Anbieters. Empfohlen: 15–30.'),
+          field('Nachfrist in Erinnerungen (Tage)', remind),
+          h('button', { class: 'primary', onClick: async () => {
+            app.settings = await api('PUT', '/settings', { webLookup: web.checked, sendDelaySec: Number(delay.value), reminderDays: Number(remind.value) });
+            toast('Einstellungen gespeichert', 'ok');
+          } }, 'Einstellungen speichern')),
+        h('div', { class: 'card' },
+          h('h2', {}, 'Export & Nachweis'),
+          h('p', { class: 'small muted' }, 'Für deine Unterlagen oder eine Beschwerde bei der Aufsichtsbehörde.'),
+          h('div', { class: 'row' }, h('button', { onClick: downloadCsv }, 'CSV-Export (Excel)'), h('button', { onClick: () => openReport() }, 'Nachweis als PDF drucken'))),
+        h('div', { class: 'card' },
+          h('h2', {}, 'Lokale Daten'),
+          h('p', { class: 'small' }, 'Datenbank: ', h('span', { class: 'mono' }, state.dataFile)),
+          h('p', { class: 'small muted' }, 'Löscht alle Postfach-Zugänge, Scan-Ergebnisse, Vorgänge und dein Profil aus DataWipe. Deine Mails beim Anbieter bleiben unberührt. Tippe zur Bestätigung „ALLES LÖSCHEN“.'),
+          h('div', { class: 'row' }, h('div', { class: 'grow' }, wipeInput), h('button', { class: 'danger solid', onClick: async () => {
+            if (wipeInput.value !== 'ALLES LÖSCHEN') return toast('Bitte „ALLES LÖSCHEN“ eintippen', 'bad');
+            await api('POST', '/wipe', { confirm: 'ALLES LÖSCHEN' });
+            toast('Alle lokalen Daten gelöscht', 'ok');
+            location.hash = '#/';
+          } }, 'Alles löschen'))))),
+  );
+}
+
+render();

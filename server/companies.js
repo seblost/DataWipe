@@ -1,0 +1,143 @@
+import { baseDomain, companyKeyFor, knownCompanyFor, prettyNameFromDomain, isFreemail } from './domains.js';
+
+export function parseCompany(row) {
+  if (!row) return null;
+  return { ...row, domains: JSON.parse(row.domains || '[]') };
+}
+
+/** Findet oder legt ein Unternehmen für eine Absender-Domain an. */
+function cleanDisplayName(name) {
+  const n = String(name || '').replace(/["']/g, '').split(/\s+[|–-]\s+/)[0]
+    .replace(/\b(newsletter|team|service|info|kundenservice|no-?reply)\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+  if (!n || n.length > 40 || n.includes('@') || /^[^a-z0-9äöü]+$/i.test(n)) return null;
+  return n;
+}
+
+export function ensureCompany(store, domain, displayName) {
+  const base = baseDomain(domain);
+  const key = companyKeyFor(base);
+  let row = store.get('SELECT * FROM companies WHERE key = ?', key);
+  if (row?.status === 'alias') {
+    const target = store.get('SELECT * FROM companies WHERE id = ?', Number(row.name.split(':')[1]));
+    if (!target) store.run('DELETE FROM companies WHERE key = ?', key);
+    row = target;
+  }
+  if (row) {
+    const domains = JSON.parse(row.domains);
+    if (!domains.includes(base)) {
+      domains.push(base);
+      store.run('UPDATE companies SET domains = ? WHERE id = ?', JSON.stringify(domains), row.id);
+    }
+    return row.id;
+  }
+  const known = knownCompanyFor(base);
+  const name = known?.name || cleanDisplayName(displayName) || prettyNameFromDomain(base);
+  const domains = known ? [...new Set([base, ...known.domains])] : [base];
+  const r = store.run(
+    `INSERT INTO companies(key, name, domains, contact_email, contact_source, webform_url, note)
+     VALUES(?, ?, ?, ?, ?, ?, ?)`,
+    key, name, JSON.stringify(domains), known?.email || null, known?.email ? 'liste' : null,
+    known?.webform || null, known?.note || null,
+  );
+  return Number(r.lastInsertRowid);
+}
+
+/** Speichert die aggregierten Absender eines Scans. */
+export function upsertSenders(store, accountId, aggregates, ownAddresses) {
+  let added = 0;
+  store.tx(() => {
+    for (const raw of aggregates.values()) {
+      // Mails ohne Datum/Betreff dürfen den Scan nicht abbrechen
+      const a = { ...raw, first: raw.first ?? null, last: raw.last ?? null, subject: raw.subject ?? null, name: raw.name ?? null, count: raw.count ?? 1 };
+      const domain = baseDomain(a.address);
+      if (!domain || ownAddresses.has(a.address)) continue;
+      if (/^(mailer-daemon|postmaster)@/i.test(a.address)) continue;
+      const companyId = isFreemail(domain) ? null : ensureCompany(store, domain, a.name);
+      const existing = store.get('SELECT * FROM senders WHERE account_id = ? AND address = ?', accountId, a.address);
+      if (existing) {
+        store.run(
+          `UPDATE senders SET count = count + ?, display_name = COALESCE(?, display_name),
+             first_seen = MIN(COALESCE(first_seen, ?), ?), last_seen = MAX(COALESCE(last_seen, ?), ?),
+             newsletter = MAX(newsletter, ?), last_subject = COALESCE(?, last_subject), company_id = COALESCE(company_id, ?)
+           WHERE account_id = ? AND address = ?`,
+          a.count, a.name || null, a.first, a.first, a.last, a.last, a.newsletter ? 1 : 0,
+          a.subject || null, companyId, accountId, a.address,
+        );
+      } else {
+        added++;
+        store.run(
+          `INSERT INTO senders(account_id, address, company_id, domain, display_name, count, first_seen, last_seen, newsletter, last_subject)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          accountId, a.address, companyId, domain, a.name || null, a.count, a.first, a.last,
+          a.newsletter ? 1 : 0, a.subject || null,
+        );
+      }
+    }
+  });
+  return added;
+}
+
+export function listCompanies(store) {
+  const rows = store.all(`
+    SELECT c.*,
+      COALESCE(SUM(s.count), 0) AS mail_count,
+      COUNT(s.address) AS sender_count,
+      MIN(s.first_seen) AS first_seen,
+      MAX(s.last_seen) AS last_seen,
+      MAX(s.newsletter) AS newsletter,
+      GROUP_CONCAT(DISTINCT s.account_id) AS account_ids,
+      (SELECT s2.display_name FROM senders s2 WHERE s2.company_id = c.id AND s2.display_name IS NOT NULL
+         ORDER BY s2.count DESC LIMIT 1) AS top_display_name,
+      (SELECT id FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ORDER BY k.id DESC LIMIT 1) AS open_case_id,
+      (SELECT phase FROM cases k WHERE k.company_id = c.id ORDER BY k.id DESC LIMIT 1) AS last_phase
+    FROM companies c
+    LEFT JOIN senders s ON s.company_id = c.id
+    WHERE c.status != 'alias'
+    GROUP BY c.id
+    ORDER BY mail_count DESC, c.name COLLATE NOCASE`);
+  return rows.map(parseCompany);
+}
+
+export function companyDetail(store, id) {
+  const c = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', id));
+  if (!c) return null;
+  c.senders = store.all(
+    `SELECT s.*, a.email AS account_email FROM senders s JOIN accounts a ON a.id = s.account_id
+     WHERE s.company_id = ? ORDER BY s.count DESC`, id,
+  );
+  c.cases = store.all('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC', id);
+  return c;
+}
+
+/** Fasst zwei Unternehmen zusammen (z. B. amazon.de + amazon-mail.de). */
+export function mergeCompanies(store, targetId, sourceIds) {
+  store.tx(() => {
+    const target = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', targetId));
+    if (!target) throw new Error('Zielunternehmen nicht gefunden');
+    const domains = new Set(target.domains);
+    for (const sid of sourceIds) {
+      if (Number(sid) === Number(targetId)) continue;
+      const src = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', sid));
+      if (!src) continue;
+      src.domains.forEach((d) => domains.add(d));
+      store.run('UPDATE senders SET company_id = ? WHERE company_id = ?', targetId, sid);
+      store.run('UPDATE cases SET company_id = ? WHERE company_id = ?', targetId, sid);
+      if (!target.contact_email && src.contact_email) {
+        store.run('UPDATE companies SET contact_email = ?, contact_source = ?, contact_url = ? WHERE id = ?',
+          src.contact_email, src.contact_source, src.contact_url, targetId);
+      }
+      // Schlüssel des Quellunternehmens als Alias behalten, damit neue Scans zuordnen
+      store.run('DELETE FROM companies WHERE id = ?', sid);
+      store.run('INSERT OR IGNORE INTO companies(key, name, domains, status) VALUES(?, ?, ?, ?)',
+        src.key, `alias:${targetId}`, '[]', 'alias');
+    }
+    store.run('UPDATE companies SET domains = ? WHERE id = ?', JSON.stringify([...domains]), targetId);
+  });
+}
+
+/** Löst Alias-Einträge (nach Zusammenführen) auf die echte Firma auf. */
+export function resolveAlias(store, companyId) {
+  const row = store.get('SELECT id, name, status FROM companies WHERE id = ?', companyId);
+  if (row?.status === 'alias') return Number(row.name.split(':')[1]);
+  return companyId;
+}

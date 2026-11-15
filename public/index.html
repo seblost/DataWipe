@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="datawipe-token" content="__DATAWIPE_TOKEN__">
+  <title>DataWipe</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <a class="brand" href="#/">
+        <img src="/icon.svg" alt="" width="28" height="28">
+        <span>DataWipe</span>
+      </a>
+      <nav id="nav">
+        <a href="#/" data-route="dashboard">Übersicht</a>
+        <a href="#/accounts" data-route="accounts">Postfächer</a>
+        <a href="#/companies" data-route="companies">Unternehmen</a>
+        <a href="#/cases" data-route="cases">Anfragen <span class="nav-badge" id="badge-cases" hidden></span></a>
+        <a href="#/settings" data-route="settings">Profil &amp; Einstellungen</a>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="local-badge" title="Alle Daten bleiben auf diesem Rechner">🔒 Nur lokal</div>
+        <div id="demo-badge" class="demo-badge" hidden>Demo-Modus</div>
+      </div>
+    </aside>
+    <main id="main" tabindex="-1"></main>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

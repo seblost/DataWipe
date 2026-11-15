@@ -1,0 +1,20 @@
+node_modules/
+# Lokale Nutzdaten niemals einchecken
+data/
+demo-data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Geheimnisse & lokale Einstellungen
+.env
+.env.*
+.claude/settings.local.json
+
+# Logs & Systemdateien
+*.log
+npm-debug.log*
+Thumbs.db
+desktop.ini
+.DS_Store
