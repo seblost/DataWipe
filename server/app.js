@@ -6,7 +6,8 @@ import { withImap, listFolders, findSentFolder } from './mail/imap.js';
 import { verifySmtp } from './mail/smtp.js';
 import { startJob, getJob, runningJobs, friendlyError } from './jobs.js';
 import { scanAccount } from './scan.js';
-import { listCompanies, companyDetail, mergeCompanies } from './companies.js';
+import { listCompanies, companyDetail, mergeCompanies, setCompanyContact } from './companies.js';
+import { listBrokers, ensureBrokers, BROKER_CATEGORIES } from './brokers.js';
 import { heuristicCandidates, webLookup } from './contacts.js';
 import { languageFor } from './domains.js';
 import {
@@ -91,12 +92,16 @@ export function createApp(store, { token, port }) {
       unreviewed: cases.reduce((s, c) => s + c.unreviewed, 0),
       bounced: cases.filter((c) => c.bounced && !c.closed_at).length,
       done: cases.filter((c) => c.phase === 'erasure_confirmed').length,
+      violations: cases.reduce((s, c) => s + c.violations, 0),
+      watched: cases.filter((c) => c.watched).length,
+      brokers: store.get("SELECT COUNT(*) n FROM companies WHERE kind = 'broker' AND id IN (SELECT company_id FROM cases)").n,
+      suggestions: store.get("SELECT COUNT(*) n FROM companies WHERE contact_suggestion IS NOT NULL AND status = 'aktiv'").n,
     };
     const byPhase = {};
     for (const c of cases) byPhase[c.phase] = (byPhase[c.phase] || 0) + 1;
     const upcoming = cases.filter((c) => !c.closed_at && c.due_at && ['access_sent', 'erasure_sent'].includes(c.phase))
       .sort((a, b) => a.due_at.localeCompare(b.due_at)).slice(0, 8);
-    const attention = cases.filter((c) => !c.closed_at && (c.overdue || c.unreviewed || c.bounced)).slice(0, 12);
+    const attention = cases.filter((c) => c.violations || (!c.closed_at && (c.overdue || c.unreviewed || c.bounced))).slice(0, 12);
     res.json({
       counts, byPhase, upcoming, attention, phases: PHASES,
       profileComplete: Boolean(store.profile().name),
@@ -110,7 +115,8 @@ export function createApp(store, { token, port }) {
   api.get('/profile', (req, res) => res.json({ profile: store.profile(), authorities: AUTHORITIES.map((a) => a.state) }));
   api.put('/profile', (req, res) => {
     const p = {};
-    for (const k of Object.keys(DEFAULT_PROFILE)) p[k] = String(req.body[k] ?? '').trim().slice(0, 200);
+    for (const k of Object.keys(DEFAULT_PROFILE)) p[k] = String(req.body[k] ?? '').trim().slice(0, k === 'previousAddresses' ? 1000 : 200);
+    if (p.birthdate && !/^\d{4}-\d{2}-\d{2}$/.test(p.birthdate)) throw httpError(400, 'Ungültiges Geburtsdatum');
     store.setSetting('profile', p);
     res.json({ profile: store.profile() });
   });
@@ -120,6 +126,7 @@ export function createApp(store, { token, port }) {
     for (const k of Object.keys(DEFAULT_SETTINGS)) if (k in req.body && k !== 'demo') s[k] = req.body[k];
     s.sendDelaySec = Math.min(300, Math.max(0, Number(s.sendDelaySec) || 0));
     s.reminderDays = Math.min(60, Math.max(7, Number(s.reminderDays) || 14));
+    s.watchGraceDays = Math.min(60, Math.max(0, Number(s.watchGraceDays ?? 7)));
     s.webLookup = Boolean(s.webLookup);
     store.setSetting('settings', s);
     res.json(store.settings());
@@ -222,7 +229,7 @@ export function createApp(store, { token, port }) {
   api.get('/companies/:id', (req, res) => {
     const c = companyDetail(store, Number(req.params.id));
     if (!c) throw httpError(404, 'Unternehmen nicht gefunden');
-    c.language = languageFor(c.domains, c.contact_email);
+    c.language = c.kind === 'broker' ? 'de' : languageFor(c.domains, c.contact_email);
     c.heuristics = c.domains[0] ? heuristicCandidates(c.domains[0], c.language) : [];
     res.json(c);
   });
@@ -236,15 +243,10 @@ export function createApp(store, { token, port }) {
     if ('note' in b) store.run('UPDATE companies SET note = ? WHERE id = ?', String(b.note || ''), id);
     if ('webform_url' in b) store.run('UPDATE companies SET webform_url = ? WHERE id = ?', b.webform_url || null, id);
     if ('contact_email' in b) {
-      const email = String(b.contact_email || '').trim().toLowerCase() || null;
-      store.run('UPDATE companies SET contact_email = ?, contact_source = ?, contact_url = ? WHERE id = ?',
-        email, email ? (b.contact_source || 'manuell') : null, b.contact_url || null, id);
-      // Offene Entwürfe ohne oder mit alter Adresse aktualisieren
-      store.run(
-        `UPDATE messages SET to_addr = ? WHERE status IN ('draft','failed') AND kind IN ('access','erasure')
-         AND case_id IN (SELECT id FROM cases WHERE company_id = ? AND closed_at IS NULL)`, email, id,
-      );
+      const source = ['manuell', 'web', 'liste', 'heuristik', 'antwort'].includes(b.contact_source) ? b.contact_source : 'manuell';
+      setCompanyContact(store, id, b.contact_email, source, b.contact_url || null);
     }
+    if (b.dismiss_suggestion) store.run('UPDATE companies SET contact_suggestion = NULL WHERE id = ?', id);
     res.json(companyDetail(store, id));
   });
   api.post('/companies/status', (req, res) => {
@@ -291,6 +293,16 @@ export function createApp(store, { token, port }) {
       return { found, total: list.length };
     });
     res.json({ jobId: job.id });
+  });
+
+  // ---------- Datensammler (Auskunfteien, Adresshändler) ----------
+  api.get('/brokers', (req, res) => res.json({ categories: BROKER_CATEGORIES, brokers: listBrokers(store) }));
+  api.post('/brokers/ensure', (req, res) => {
+    res.json({ companyIds: ensureBrokers(store, (req.body.keys || []).map(String)) });
+  });
+  api.post('/brokers/request', (req, res) => {
+    const companyIds = ensureBrokers(store, (req.body.keys || []).map(String));
+    res.json(createAccessDrafts(store, companyIds));
   });
 
   // ---------- Vorgänge ----------

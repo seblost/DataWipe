@@ -1,5 +1,6 @@
 import { withImap, listFolders, scanFolder, findSentFolder } from './mail/imap.js';
 import { upsertSenders } from './companies.js';
+import { loadWatch, violationTarget, recordViolation, sourceKeyFor } from './watch.js';
 
 /** Scannt die Kopfzeilen eines Postfachs und gruppiert Absender nach Unternehmen. */
 export async function scanAccount(store, account, ctx) {
@@ -14,6 +15,8 @@ export async function scanAccount(store, account, ctx) {
     const chosen = account.scan_folders ? JSON.parse(account.scan_folders) : folders.filter((f) => f.defaultScan).map((f) => f.path);
     const toScan = folders.filter((f) => chosen.includes(f.path));
     const aggregates = new Map();
+    const watch = loadWatch(store);
+    const suspicious = [];
     let total = 0;
     for (let i = 0; i < toScan.length; i++) {
       const f = toScan[i];
@@ -28,6 +31,10 @@ export async function scanAccount(store, account, ctx) {
           if (m.date && (!a.last || m.date >= a.last)) { a.last = m.date; a.subject = m.subject; }
           a.newsletter ||= m.newsletter;
           aggregates.set(m.address, a);
+          const v = violationTarget(watch, {
+            from: m.address, date: m.date, subject: m.subject, inReplyTo: m.inReplyTo, newsletter: m.newsletter,
+          });
+          if (v) suspicious.push({ v, m, sourceKey: sourceKeyFor(account.id, f.path, m) });
         });
         total += r.count;
         store.run(
@@ -42,8 +49,15 @@ export async function scanAccount(store, account, ctx) {
     }
     ctx.update('Unternehmen werden zugeordnet …', 0.97);
     const newSenders = upsertSenders(store, account.id, aggregates, ownAddresses);
+    let violations = 0;
+    for (const { v, m, sourceKey } of suspicious) {
+      if (recordViolation(store, v, {
+        accountId: account.id, from: m.address, subject: m.subject, date: m.date, newsletter: m.newsletter, sourceKey,
+      })) violations++;
+    }
+    if (violations) ctx.log(`${violations} Mail(s) von Unternehmen trotz bestätigter Löschung`);
     store.run("UPDATE accounts SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", account.id);
     const companies = store.get("SELECT COUNT(*) AS n FROM companies WHERE status != 'alias'").n;
-    return { messages: total, newSenders, companies, folders: toScan.length };
+    return { messages: total, newSenders, companies, folders: toScan.length, violations };
   });
 }

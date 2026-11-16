@@ -1,16 +1,16 @@
 import { withImap, listFolders, fetchSince, fetchParsed } from './mail/imap.js';
 import { baseDomain } from './domains.js';
 import { nowIso } from './dates.js';
+import { SUBJECT_HINT, AUTO_SUBJECT, BOUNCE_SUBJECT, splitIds } from './mailmatch.js';
+import { learnContactFromReply } from './companies.js';
+import { loadWatch, violationTarget, recordViolation, sourceKeyFor } from './watch.js';
 
-const SUBJECT_HINT = /(re:|aw:|wg:|fw:|dsgvo|gdpr|datenschutz|privacy|auskunft|löschung|loeschung|erasure|deletion|access request|data subject|betroffenen|anfrage|request|ticket|case|vorgang|#\d+)/i;
-const AUTO_SUBJECT = /(automatische antwort|auto.?reply|autoreply|abwesenheit|out of office|eingangsbestätigung|empfangsbestätigung|we have received|wir haben ihre|ticket.*(erstellt|created)|request received)/i;
-const BOUNCE_SUBJECT = /(undeliver|unzustellbar|nicht zugestellt|delivery status notification|returned mail|mail delivery failed|failure notice|delivery failure|zustellung fehlgeschlagen)/i;
-
-function splitIds(...values) {
-  return values.filter(Boolean).join(' ').match(/<[^>]+>/g) || [];
-}
-
-/** Ordnet neue Mails im Postfach offenen Vorgängen zu (Antworten und Unzustellbarkeitsmeldungen). */
+/**
+ * Gleicht das Postfach ab:
+ *  - ordnet Antworten und Unzustellbar-Meldungen offenen Vorgängen zu,
+ *  - lernt dabei die Datenschutz-Adresse des Unternehmens,
+ *  - erkennt Mails von Unternehmen, die die Löschung bereits bestätigt haben (Wächter).
+ */
 export async function syncReplies(store, account, ctx) {
   const cases = store.all(
     `SELECT k.*, c.domains, c.contact_email FROM cases k JOIN companies c ON c.id = k.company_id
@@ -26,7 +26,10 @@ export async function syncReplies(store, account, ctx) {
      WHERE k.account_id = ? AND k.closed_at IS NULL AND m.direction = 'out' AND m.status = 'sent' AND m.manual = 1`, account.id,
   );
   const allSent = [...outgoing, ...manualSent];
-  if (!allSent.length) return { matched: 0, bounces: 0, note: 'Keine versendeten Anfragen für dieses Postfach' };
+  const watch = loadWatch(store);
+  if (!allSent.length && !watch.size) {
+    return { matched: 0, bounces: 0, violations: 0, learned: 0, note: 'Keine versendeten Anfragen für dieses Postfach' };
+  }
 
   const byMsgId = new Map(outgoing.filter((m) => m.message_id).map((m) => [m.message_id, m]));
   const firstSent = new Map();
@@ -47,11 +50,13 @@ export async function syncReplies(store, account, ctx) {
   }
   const contactEmails = new Map(cases.filter((k) => k.contact_email).map((k) => [k.contact_email.toLowerCase(), k]));
   const own = new Set(store.all('SELECT email FROM accounts').map((a) => a.email.toLowerCase()));
-  const earliest = [...firstSent.values()].sort()[0];
+  const earliest = [...firstSent.values(), watch.earliest].filter(Boolean).sort()[0];
   const since = new Date(new Date(earliest).getTime() - 24 * 3600 * 1000);
 
   let matched = 0;
   let bounces = 0;
+  let violations = 0;
+  let learned = 0;
   await withImap(account, async (client) => {
     const folders = (await listFolders(client)).filter((f) => !['\\Trash', '\\Drafts', '\\Sent', '\\All'].includes(f.specialUse));
     for (let i = 0; i < folders.length; i++) {
@@ -61,7 +66,7 @@ export async function syncReplies(store, account, ctx) {
       try { items = await fetchSince(client, folder, since); } catch (e) { ctx.log(`${folder}: übersprungen (${e.message})`); continue; }
       for (const it of items) {
         if (own.has(it.from)) continue;
-        const sourceKey = it.messageId ? `mid:${it.messageId}` : `uid:${account.id}:${folder}:${it.uid}`;
+        const sourceKey = sourceKeyFor(account.id, folder, it);
         if (store.get('SELECT 1 FROM messages WHERE source_key = ?', sourceKey)) continue;
 
         const isBounce = /^(mailer-daemon|postmaster)@/i.test(it.from) || /multipart\/report/i.test(it.contentType)
@@ -69,6 +74,7 @@ export async function syncReplies(store, account, ctx) {
         let target = null;
         let bouncedMsg = null;
         let parsed = null;
+        let contactHit = null;
 
         const refs = splitIds(it.inReplyTo, it.references);
         const refHit = refs.map((r) => byMsgId.get(r)).find(Boolean);
@@ -83,12 +89,26 @@ export async function syncReplies(store, account, ctx) {
         } else if (!target) {
           const dom = baseDomain(it.from);
           const candidates = (byDomain.get(dom) || []).filter((k) => it.date && it.date >= firstSent.get(k.id));
-          const contactHit = contactEmails.get(it.from);
+          contactHit = contactEmails.get(it.from) || null;
           const plausible = contactHit || (!it.listUnsubscribe && (SUBJECT_HINT.test(it.subject) || it.autoSubmitted));
           if (contactHit && it.date >= (firstSent.get(contactHit.id) || '')) target = contactHit.id;
           else if (candidates.length && plausible) target = candidates.sort((a, b) => (b.updated_at > a.updated_at ? 1 : -1))[0].id;
         }
-        if (!target) continue;
+        if (!target) {
+          // Wächter: schreibt ein Unternehmen nach bestätigter Löschung weiter?
+          const v = !isBounce && violationTarget(watch, {
+            from: it.from, date: it.date, subject: it.subject, inReplyTo: it.inReplyTo,
+            references: it.references, newsletter: Boolean(it.listUnsubscribe),
+          });
+          if (v && recordViolation(store, v, {
+            accountId: account.id, from: it.from, subject: it.subject, date: it.date,
+            newsletter: Boolean(it.listUnsubscribe), sourceKey,
+          })) {
+            violations++;
+            ctx.log(`Trotz Löschung: „${it.subject}“ von ${it.from}`);
+          }
+          continue;
+        }
 
         if (!parsed) parsed = await fetchParsed(client, folder, it.uid, it.size).catch(() => ({ text: '', attachments: [] }));
         const autoReply = Boolean(it.autoSubmitted && !/^no$/i.test(it.autoSubmitted)) || AUTO_SUBJECT.test(it.subject);
@@ -106,11 +126,19 @@ export async function syncReplies(store, account, ctx) {
         });
         if (isBounce) bounces++; else matched++;
         ctx.log(`${isBounce ? 'Unzustellbar' : 'Antwort'}: „${it.subject}“ von ${it.from}`);
+
+        // Kontakt lernen: von welcher Adresse antwortet das Unternehmen?
+        if (!isBounce && (!autoReply || refHit || contactHit)) {
+          const companyId = store.get('SELECT company_id FROM cases WHERE id = ?', target).company_id;
+          const res = learnContactFromReply(store, companyId, it.from, { strong: Boolean(refHit || contactHit) });
+          if (res === 'set') { learned++; ctx.log(`Kontakt gelernt: ${it.from}`); }
+          if (res === 'suggested') ctx.log(`Kontakt-Vorschlag: ${it.from}`);
+        }
       }
     }
   });
   store.run("UPDATE accounts SET last_sync_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", account.id);
-  return { matched, bounces };
+  return { matched, bounces, violations, learned };
 }
 
 /** Demo-Modus: simuliert eine Antwort auf die älteste unbeantwortete Anfrage. */

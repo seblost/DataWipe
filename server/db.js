@@ -106,11 +106,36 @@ CREATE INDEX IF NOT EXISTS idx_messages_case ON messages(case_id);
 CREATE INDEX IF NOT EXISTS idx_messages_msgid ON messages(message_id);
 `;
 
+// Schema-Erweiterungen; Index + 1 = PRAGMA user_version nach Anwendung
+const MIGRATIONS = [
+  // v1: Datensammler, Wächter nach Löschung, Kontakt-Vorschläge aus Antworten
+  `
+  ALTER TABLE companies ADD COLUMN kind TEXT NOT NULL DEFAULT 'sender';
+  ALTER TABLE companies ADD COLUMN category TEXT;
+  ALTER TABLE companies ADD COLUMN contact_suggestion TEXT;
+  ALTER TABLE cases ADD COLUMN erased_at TEXT;
+  CREATE TABLE IF NOT EXISTS violations (
+    id          INTEGER PRIMARY KEY,
+    case_id     INTEGER NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
+    company_id  INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    account_id  INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    from_addr   TEXT,
+    subject     TEXT,
+    date        TEXT,
+    newsletter  INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'neu',   -- neu | gemeldet | ignoriert
+    source_key  TEXT UNIQUE,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_violations_case ON violations(case_id);
+  `,
+];
+
 export const DEFAULT_SETTINGS = {
   webLookup: true,
   sendDelaySec: 15,
   reminderDays: 14,
-  hideFreemail: true,
+  watchGraceDays: 7,
   demo: false,
 };
 
@@ -121,6 +146,8 @@ export const DEFAULT_PROFILE = {
   city: '',
   country: 'Deutschland',
   state: '',
+  birthdate: '',
+  previousAddresses: '',
 };
 
 export class Store {
@@ -129,6 +156,18 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  migrate() {
+    let version = this.db.prepare('PRAGMA user_version').get().user_version;
+    while (version < MIGRATIONS.length) {
+      this.tx(() => {
+        this.db.exec(MIGRATIONS[version]);
+        this.db.exec(`PRAGMA user_version = ${version + 1}`);
+      });
+      version++;
+    }
   }
 
   static open(dataDir) {
@@ -170,7 +209,7 @@ export class Store {
   /** Entfernt alle Nutzdaten (Konten, Unternehmen, Vorgänge, Einstellungen). */
   wipe() {
     this.tx(() => {
-      for (const t of ['messages', 'cases', 'senders', 'companies', 'folder_state', 'accounts', 'settings']) {
+      for (const t of ['violations', 'messages', 'cases', 'senders', 'companies', 'folder_state', 'accounts', 'settings']) {
         this.run(`DELETE FROM ${t}`);
       }
     });

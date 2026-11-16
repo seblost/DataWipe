@@ -5,7 +5,7 @@ import { addMonthsDeadline, addDaysDeadline, nowIso } from './dates.js';
 import { friendlyError } from './jobs.js';
 
 export function deadlineFor(store, msg, dateIso) {
-  if (msg.kind === 'reminder') return addDaysDeadline(dateIso, store.settings().reminderDays || 14);
+  if (msg.kind === 'reminder' || msg.kind === 'violation') return addDaysDeadline(dateIso, store.settings().reminderDays || 14);
   return addMonthsDeadline(dateIso, 1);
 }
 

@@ -1,0 +1,25 @@
+{
+  "_hinweis": "Datensammler, die Daten über dich haben können, ohne dir je geschrieben zu haben. Kontaktadressen sind bewusst nicht hinterlegt – bitte per Web-Suche in der App ermitteln und prüfen.",
+  "categories": {
+    "auskunftei": {
+      "label": "Auskunfteien",
+      "description": "Speichern Daten zu Krediten, Konten, Handy- und Versandhandelsverträgen und berechnen daraus Bonitäts-Scores. Banken, Vermieter und Shops fragen diese Scores ab.",
+      "erasure": "Korrekte Einträge darf eine Auskunftei meist weiter speichern – eine Löschung ist dann nicht durchsetzbar. Die Auskunft lohnt sich trotzdem: Nur so findest du falsche oder veraltete Einträge, deren Berichtigung (Art. 16) oder Löschung (Art. 17) du verlangen kannst."
+    },
+    "adresshandel": {
+      "label": "Adresshandel & Werbedaten",
+      "description": "Handeln mit Adressen und Konsumprofilen für Werbebriefe und Online-Marketing. Häufig die Quelle unerwünschter Werbepost.",
+      "erasure": "Hier wirkt der Widerspruch gegen Werbung (Art. 21 Abs. 2 DSGVO): Er braucht keine Begründung, die Löschung ist damit gut durchsetzbar."
+    }
+  },
+  "brokers": [
+    { "key": "schufa", "name": "SCHUFA Holding AG", "category": "auskunftei", "domains": ["schufa.de", "meineschufa.de"], "note": "Größte deutsche Auskunftei. Die Datenkopie nach Art. 15 ist kostenlos." },
+    { "key": "boniversum", "name": "Creditreform Boniversum GmbH", "category": "auskunftei", "domains": ["boniversum.de"], "note": "Verbraucher-Auskunftei der Creditreform-Gruppe." },
+    { "key": "crif", "name": "CRIF GmbH", "category": "auskunftei", "domains": ["crif.de"], "note": "Früher CRIF Bürgel. Wird u. a. im Online-Handel abgefragt." },
+    { "key": "experian", "name": "Experian GmbH", "category": "auskunftei", "domains": ["experian.de"], "note": "Hat das Verbrauchergeschäft der früheren arvato infoscore übernommen." },
+    { "key": "azdirect", "name": "AZ Direct GmbH", "category": "adresshandel", "domains": ["az-direct.com"], "note": "Adressdienstleister der Bertelsmann-Gruppe." },
+    { "key": "postdirekt", "name": "Deutsche Post Direkt GmbH", "category": "adresshandel", "domains": ["postdirekt.de"], "note": "Adressdienste der Deutschen Post, u. a. Umzugsdaten." },
+    { "key": "schober", "name": "Schober Information Group", "category": "adresshandel", "domains": ["schober.de"], "note": "Anbieter von Adress- und Zielgruppendaten." },
+    { "key": "acxiom", "name": "Acxiom Deutschland GmbH", "category": "adresshandel", "domains": ["acxiom.de"], "note": "Internationaler Anbieter von Marketing- und Zielgruppendaten." }
+  ]
+}

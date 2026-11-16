@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { parseCompany } from './companies.js';
 import { languageFor } from './domains.js';
-import { accessRequest, erasureRequest, reminderRequest, complaintText } from './templates.js';
+import { accessRequest, erasureRequest, reminderRequest, violationNotice, complaintText } from './templates.js';
 import { addDaysDeadline, isPast, nowIso } from './dates.js';
 
 const AUTHORITIES = JSON.parse(
@@ -64,7 +64,23 @@ function render(store, kind, caseRow, company, extra = {}) {
     return erasureRequest({ lang, profile, emails, company, accessSentAt: access?.date });
   }
   if (kind === 'reminder') return reminderRequest({ lang, profile, ...extra });
+  if (kind === 'violation') return violationNotice({ lang, profile, emails, company, ...extra });
   throw new Error(`Unbekannter Typ ${kind}`);
+}
+
+function openViolations(store, caseId) {
+  return store.all("SELECT * FROM violations WHERE case_id = ? AND status = 'neu' ORDER BY date", caseId);
+}
+
+function violationContext(store, caseRow) {
+  const erasure = lastSent(store, caseRow.id, ['erasure']);
+  const days = store.settings().reminderDays || 14;
+  return {
+    erasureSentAt: erasure?.date || null,
+    confirmedAt: caseRow.erased_at,
+    violations: openViolations(store, caseRow.id),
+    newDueAt: addDaysDeadline(nowIso(), days),
+  };
 }
 
 function insertDraft(store, caseId, kind, toAddr, tpl, extra = {}) {
@@ -88,7 +104,8 @@ export function createAccessDrafts(store, companyIds) {
       if (open) { skipped.push({ id, name: company.name, reason: 'Es läuft bereits ein Vorgang' }); continue; }
       const accountId = pickAccount(store, id);
       if (!accountId) { skipped.push({ id, name: company.name, reason: 'Kein Postfach eingerichtet' }); continue; }
-      const language = languageFor(company.domains, company.contact_email);
+      // Die mitgelieferten Datensammler sind deutsche Unternehmen – unabhängig von ihrer Domain (.com)
+      const language = company.kind === 'broker' ? 'de' : languageFor(company.domains, company.contact_email);
       const r = store.run('INSERT INTO cases(company_id, account_id, phase, language) VALUES(?, ?, ?, ?)',
         id, accountId, 'access_draft', language);
       const caseId = Number(r.lastInsertRowid);
@@ -107,6 +124,7 @@ export function regenerateDraft(store, messageId, lang) {
   const company = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', caseRow.company_id));
   let extra = { lang };
   if (msg.kind === 'reminder') extra = { lang, ...reminderContext(store, caseRow) };
+  if (msg.kind === 'violation') extra = { lang, ...violationContext(store, caseRow) };
   const tpl = render(store, msg.kind, caseRow, company, extra);
   if (lang) touch(store, caseRow.id, { language: lang });
   store.run('UPDATE messages SET subject = ?, body = ? WHERE id = ?', tpl.subject, tpl.body, messageId);
@@ -135,6 +153,13 @@ export function onMessageSent(store, msg, dueAt) {
   else if (msg.kind === 'erasure') touch(store, caseRow.id, { phase: 'erasure_sent', due_at: dueAt, reminder_count: 0 });
   else if (msg.kind === 'reminder') {
     touch(store, caseRow.id, { due_at: dueAt, reminder_count: caseRow.reminder_count + 1, reminded_at: nowIso() });
+  } else if (msg.kind === 'violation') {
+    // Widerspruch nach Verstoß: Vorgang wird wieder geöffnet, Nachfrist läuft; danach ist die Beschwerde möglich
+    touch(store, caseRow.id, {
+      phase: 'erasure_sent', closed_at: null, close_reason: null, due_at: dueAt,
+      reminder_count: caseRow.reminder_count + 1, reminded_at: nowIso(),
+    });
+    store.run("UPDATE violations SET status = 'gemeldet' WHERE case_id = ? AND status = 'neu'", caseRow.id);
   }
 }
 
@@ -150,8 +175,14 @@ export function caseFlags(store, caseRow) {
   const pending = store.all("SELECT id, status FROM messages WHERE case_id = ? AND status IN ('draft','failed','queued')", caseRow.id);
   const hasDraft = pending.length > 0;
   const draftIds = pending.filter((m) => m.status !== 'queued').map((m) => m.id);
+  const violations = store.get("SELECT COUNT(*) AS n FROM violations WHERE case_id = ? AND status = 'neu'", caseRow.id).n;
+  const watched = Boolean(caseRow.erased_at);
   const actions = [];
   if (caseRow.closed_at) {
+    if (caseRow.phase === 'erasure_confirmed' && violations) {
+      if (!hasDraft) actions.push('violation_notice');
+      actions.push('complaint', 'dismiss_violations');
+    }
     actions.push('reopen');
   } else {
     if (bounced && !hasDraft) actions.push('resend');
@@ -159,10 +190,11 @@ export function caseFlags(store, caseRow) {
     if (caseRow.phase === 'access_answered' || (caseRow.phase === 'access_sent' && overdue)) actions.push('start_erasure');
     if (caseRow.phase === 'erasure_sent') actions.push('confirm_erasure');
     if (overdue && !hasDraft) actions.push('reminder');
-    if (overdue && caseRow.reminder_count > 0) actions.push('complaint');
+    if ((overdue && caseRow.reminder_count > 0) || violations) actions.push('complaint');
+    if (violations) actions.push('dismiss_violations');
     actions.push('close');
   }
-  return { overdue, unreviewed, bounced, hasDraft, draftIds, actions };
+  return { overdue, unreviewed, bounced, hasDraft, draftIds, violations, watched, actions };
 }
 
 export function listCases(store) {
@@ -182,7 +214,12 @@ export function caseDetail(store, id) {
   const company = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', caseRow.company_id));
   const messages = store.all('SELECT * FROM messages WHERE case_id = ? ORDER BY COALESCE(date, created_at), id', id)
     .map((m) => ({ ...m, attachments: m.attachments ? JSON.parse(m.attachments) : [] }));
-  return { ...caseRow, phase_label: PHASES[caseRow.phase], company, messages, ...caseFlags(store, caseRow) };
+  const violationList = store.all('SELECT * FROM violations WHERE case_id = ? ORDER BY date DESC', id);
+  return {
+    ...caseRow, phase_label: PHASES[caseRow.phase], company, messages, violationList,
+    watchSince: caseRow.erased_at ? new Date(new Date(caseRow.erased_at).getTime() + (store.settings().watchGraceDays ?? 7) * 864e5).toISOString() : null,
+    ...caseFlags(store, caseRow),
+  };
 }
 
 /** Benutzeraktionen im Vorgang. */
@@ -225,8 +262,24 @@ export function caseAction(store, id, action) {
       return { messageId: mid };
     }
     case 'confirm_erasure':
-      touch(store, id, { phase: 'erasure_confirmed', closed_at: nowIso(), close_reason: 'Löschung bestätigt' });
+      // Ab jetzt überwacht der Wächter, ob das Unternehmen trotzdem weiter schreibt
+      touch(store, id, {
+        phase: 'erasure_confirmed', closed_at: nowIso(), close_reason: 'Löschung bestätigt',
+        erased_at: caseRow.erased_at || nowIso(),
+      });
       store.run("UPDATE messages SET reviewed = 1 WHERE case_id = ? AND direction = 'in'", id);
+      return {};
+    case 'violation_notice': {
+      const lastErasure = lastSent(store, id, ['erasure', 'violation']);
+      const ctx = violationContext(store, caseRow);
+      const refs = [lastErasure?.refs, lastErasure?.message_id].filter(Boolean).join(' ');
+      const mid = insertDraft(store, id, 'violation', company.contact_email || lastErasure?.to_addr,
+        render(store, 'violation', caseRow, company, ctx),
+        lastErasure?.message_id ? { inReplyTo: lastErasure.message_id, refs } : {});
+      return { messageId: mid };
+    }
+    case 'dismiss_violations':
+      store.run("UPDATE violations SET status = 'ignoriert' WHERE case_id = ? AND status = 'neu'", id);
       return {};
     case 'complaint':
       touch(store, id, { complained_at: nowIso() });
@@ -249,7 +302,9 @@ export function complaint(store, id) {
   const outgoing = store.all("SELECT * FROM messages WHERE case_id = ? AND direction = 'out' ORDER BY date", id);
   const profile = store.profile();
   const authority = AUTHORITIES.find((a) => a.state === profile.state) || null;
-  return { text: complaintText({ profile, company, caseRow, outgoing, authority }), authority };
+  const violations = store.all("SELECT * FROM violations WHERE case_id = ? AND status != 'ignoriert' ORDER BY date", id);
+  const overdue = OPEN_SENT.has(caseRow.phase) && isPast(caseRow.due_at);
+  return { text: complaintText({ profile, company, caseRow, outgoing, authority, violations, overdue }), authority };
 }
 
 /** Für Webformulare: Anfrage als manuell versendet markieren (Frist läuft ab dem angegebenen Datum). */

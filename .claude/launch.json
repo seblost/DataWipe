@@ -8,6 +8,12 @@
       "port": 4748
     },
     {
+      "name": "datawipe-demo-alt",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["--disable-warning=ExperimentalWarning", "server/demo.js", "--no-open", "--reset", "--port=4749", "--dir=demo-data/alt"],
+      "port": 4749
+    },
+    {
       "name": "datawipe",
       "runtimeExecutable": "node",
       "runtimeArgs": ["--disable-warning=ExperimentalWarning", "server/index.js", "--no-open"],

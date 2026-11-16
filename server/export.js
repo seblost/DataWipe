@@ -6,7 +6,7 @@ function csvCell(v) {
   return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-const KIND = { access: 'Auskunft (Art. 15)', erasure: 'Löschung (Art. 17)', reminder: 'Erinnerung', reply: 'Antwort', bounce: 'Unzustellbar' };
+const KIND = { access: 'Auskunft (Art. 15)', erasure: 'Löschung (Art. 17)', reminder: 'Erinnerung', violation: 'Widerspruch nach Löschung', reply: 'Antwort', bounce: 'Unzustellbar' };
 const STATUS = { draft: 'Entwurf', queued: 'In Warteschlange', sent: 'Gesendet', failed: 'Fehlgeschlagen', bounced: 'Unzustellbar', received: 'Empfangen' };
 
 /** CSV (Semikolon, UTF-8 mit BOM – öffnet direkt in Excel) aller Vorgänge mit Nachrichten. */

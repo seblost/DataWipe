@@ -1,4 +1,5 @@
 import { baseDomain, companyKeyFor, knownCompanyFor, prettyNameFromDomain, isFreemail } from './domains.js';
+import { NOREPLY_LOCAL, PRIVACY_ANY, localPart } from './mailmatch.js';
 
 export function parseCompany(row) {
   if (!row) return null;
@@ -89,7 +90,9 @@ export function listCompanies(store) {
       (SELECT s2.display_name FROM senders s2 WHERE s2.company_id = c.id AND s2.display_name IS NOT NULL
          ORDER BY s2.count DESC LIMIT 1) AS top_display_name,
       (SELECT id FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ORDER BY k.id DESC LIMIT 1) AS open_case_id,
-      (SELECT phase FROM cases k WHERE k.company_id = c.id ORDER BY k.id DESC LIMIT 1) AS last_phase
+      (SELECT phase FROM cases k WHERE k.company_id = c.id ORDER BY k.id DESC LIMIT 1) AS last_phase,
+      EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id AND k.erased_at IS NOT NULL) AS watched,
+      (SELECT COUNT(*) FROM violations v WHERE v.company_id = c.id AND v.status = 'neu') AS violations
     FROM companies c
     LEFT JOIN senders s ON s.company_id = c.id
     WHERE c.status != 'alias'
@@ -106,6 +109,7 @@ export function companyDetail(store, id) {
      WHERE s.company_id = ? ORDER BY s.count DESC`, id,
   );
   c.cases = store.all('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC', id);
+  c.violations = store.all("SELECT * FROM violations WHERE company_id = ? AND status != 'ignoriert' ORDER BY date DESC", id);
   return c;
 }
 
@@ -122,6 +126,7 @@ export function mergeCompanies(store, targetId, sourceIds) {
       src.domains.forEach((d) => domains.add(d));
       store.run('UPDATE senders SET company_id = ? WHERE company_id = ?', targetId, sid);
       store.run('UPDATE cases SET company_id = ? WHERE company_id = ?', targetId, sid);
+      store.run('UPDATE violations SET company_id = ? WHERE company_id = ?', targetId, sid);
       if (!target.contact_email && src.contact_email) {
         store.run('UPDATE companies SET contact_email = ?, contact_source = ?, contact_url = ? WHERE id = ?',
           src.contact_email, src.contact_source, src.contact_url, targetId);
@@ -140,4 +145,58 @@ export function resolveAlias(store, companyId) {
   const row = store.get('SELECT id, name, status FROM companies WHERE id = ?', companyId);
   if (row?.status === 'alias') return Number(row.name.split(':')[1]);
   return companyId;
+}
+
+/**
+ * Setzt die Datenschutz-Kontaktadresse und aktualisiert offene Entwürfe (Auskunft/Löschung) dieses Unternehmens.
+ * Ein evtl. vorhandener Vorschlag wird dabei verworfen.
+ */
+export function setCompanyContact(store, companyId, email, source = 'manuell', url = null) {
+  const value = String(email || '').trim().toLowerCase() || null;
+  store.run(
+    'UPDATE companies SET contact_email = ?, contact_source = ?, contact_url = ?, contact_suggestion = NULL WHERE id = ?',
+    value, value ? source : null, value ? url : null, companyId,
+  );
+  store.run(
+    `UPDATE messages SET to_addr = ? WHERE status IN ('draft','failed') AND kind IN ('access','erasure')
+     AND case_id IN (SELECT id FROM cases WHERE company_id = ?)`, value, companyId,
+  );
+}
+
+/**
+ * Lernt aus einer Antwort, über welche Adresse das Unternehmen Datenschutzanfragen bearbeitet.
+ * - noch kein Kontakt → Absender wird übernommen (Quelle „antwort“)
+ * - datenschutztypische Adresse (privacy@, datenschutz@ …) ersetzt geratene/gelistete/gefundene Kontakte
+ * - manuell gepflegte Kontakte werden nie überschrieben, sondern nur als Vorschlag angeboten
+ * @returns {'set'|'suggested'|null}
+ */
+export function learnContactFromReply(store, companyId, address, { strong = false } = {}) {
+  const addr = String(address || '').trim().toLowerCase();
+  if (!addr.includes('@') || NOREPLY_LOCAL.test(localPart(addr))) return null;
+  const c = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', companyId));
+  if (!c || c.contact_email === addr) return null;
+  const sameOrg = c.domains.map(baseDomain).includes(baseDomain(addr));
+  if (!sameOrg && !strong) return null;
+  const privacyLike = PRIVACY_ANY.test(localPart(addr));
+  if (!c.contact_email || (privacyLike && c.contact_source !== 'manuell')) {
+    setCompanyContact(store, companyId, addr, 'antwort');
+    return 'set';
+  }
+  if (c.contact_suggestion === addr) return null;
+  store.run('UPDATE companies SET contact_suggestion = ? WHERE id = ?', addr, companyId);
+  return 'suggested';
+}
+
+/** Legt einen Datensammler (Auskunftei, Adresshändler) als Unternehmen an bzw. findet ihn. */
+export function ensureBrokerCompany(store, broker) {
+  const key = `broker:${broker.key}`;
+  const row = store.get('SELECT id FROM companies WHERE key = ?', key);
+  if (row) return row.id;
+  const r = store.run(
+    `INSERT INTO companies(key, name, domains, contact_email, contact_source, webform_url, note, kind, category)
+     VALUES(?, ?, ?, ?, ?, ?, ?, 'broker', ?)`,
+    key, broker.name, JSON.stringify(broker.domains), broker.email || null, broker.email ? 'liste' : null,
+    broker.webform || null, broker.note || null, broker.category,
+  );
+  return Number(r.lastInsertRowid);
 }

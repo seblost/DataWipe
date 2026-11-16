@@ -1,6 +1,7 @@
 import dns from 'node:dns/promises';
 import net from 'node:net';
 import { baseDomain } from './domains.js';
+import { PRIVACY_LOCAL, PRIVACY_ANY } from './mailmatch.js';
 
 /**
  * Kontaktsuche für Datenschutzanfragen.
@@ -8,8 +9,6 @@ import { baseDomain } from './domains.js';
  * Cookies, keine persönlichen Daten und kein Referrer übertragen.
  */
 
-const PRIVACY_LOCAL = /^(datenschutz|privacy|dataprotection|data-protection|data\.protection|dpo|dsb|gdpr|dsgvo|datenschutzbeauftragter?|privacyoffice|privacy-office|dataprivacy|data-privacy|legal-privacy)/i;
-const PRIVACY_ANY = /(datenschutz|privacy|dpo|gdpr|dsgvo|dataprotection|data-protection)/i;
 const GENERIC_LOCAL = /^(info|kontakt|contact|service|kundenservice|support|hello|hallo|legal|recht)/i;
 const IGNORE_LOCAL = /^(noreply|no-reply|donotreply|do-not-reply|newsletter|news|mailer|bounce|jobs|karriere|career|presse|press|example|sentry)/i;
 

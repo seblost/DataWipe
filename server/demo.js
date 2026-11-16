@@ -8,7 +8,9 @@ import { createAccessDrafts } from './cases.js';
 import { addMonthsDeadline } from './dates.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const dataDir = path.join(root, 'demo-data');
+const arg = (name) => process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=').slice(1).join('=');
+// Optional: --dir=<Ordner> und --port=<Port>, um mehrere Demo-Instanzen parallel zu betreiben
+const dataDir = arg('dir') ? path.resolve(arg('dir')) : path.join(root, 'demo-data');
 if (process.argv.includes('--reset')) fs.rmSync(dataDir, { recursive: true, force: true });
 fs.mkdirSync(dataDir, { recursive: true });
 
@@ -58,6 +60,34 @@ function seed(store) {
      VALUES(?, 'in', 'reply', 'datenschutz@moebelhaus-beispiel.de', 'AW: Auskunftsersuchen nach Art. 15 DSGVO', ?, ?, 'received', '["Datenauskunft.pdf"]', 'demo-seed-reply')`,
     created[2], 'Sehr geehrte Frau Mustermann,\n\nanbei erhalten Sie die gewünschte Auskunft. Wir speichern Ihren Namen, Ihre E-Mail-Adresse, Ihre Anschrift sowie Ihre Bestellungen der letzten 3 Jahre.\n\nMit freundlichen Grüßen\nDatenschutzteam Möbelhaus Beispiel', days(5),
   );
+
+  // Abgeschlossene Löschung, nach der das Unternehmen trotzdem weiter Newsletter schickt (Wächter)
+  const fitId = cid('domain:app-beispiel.io');
+  store.run("UPDATE companies SET contact_email = 'privacy@app-beispiel.io', contact_source = 'antwort' WHERE id = ?", fitId);
+  const { created: [doneCase] } = createAccessDrafts(store, [fitId]);
+  store.run("UPDATE messages SET status = 'sent', date = ?, from_addr = 'erika.demo@gmx.de', message_id = '<demo-seed-a@datawipe.local>' WHERE case_id = ?", days(90), doneCase);
+  store.run(
+    `INSERT INTO messages(case_id, direction, kind, from_addr, to_addr, subject, body, date, status, message_id)
+     VALUES(?, 'out', 'erasure', 'erika.demo@gmx.de', 'privacy@app-beispiel.io', 'Antrag auf Löschung nach Art. 17 DSGVO – Erika Mustermann', '(Löschantrag)', ?, 'sent', '<demo-seed-e@datawipe.local>')`,
+    doneCase, days(60),
+  );
+  store.run(
+    `INSERT INTO messages(case_id, direction, kind, from_addr, subject, body, date, status, reviewed, source_key)
+     VALUES(?, 'in', 'reply', 'privacy@app-beispiel.io', 'Re: Request for erasure', 'Hi Erika, we have deleted your account and all associated data. Best, Privacy Team', ?, 'received', 1, 'demo-seed-r2')`,
+    doneCase, days(45),
+  );
+  store.run("UPDATE cases SET phase = 'erasure_confirmed', closed_at = ?, close_reason = 'Löschung bestätigt', erased_at = ?, language = 'en' WHERE id = ?",
+    days(44), days(44), doneCase);
+  for (const [n, subject] of [[20, 'Your weekly summary'], [6, 'We miss you! 30% off Premium']]) {
+    store.run(
+      `INSERT INTO violations(case_id, company_id, account_id, from_addr, subject, date, newsletter, source_key)
+       VALUES(?, ?, ?, 'hello@app-beispiel.io', ?, ?, 1, ?)`,
+      doneCase, fitId, accountId, subject, days(n), `demo-violation-${n}`,
+    );
+  }
+
+  // Kontakt-Vorschlag aus einer Antwort (manuell gepflegter Kontakt wird nicht überschrieben)
+  store.run("UPDATE companies SET contact_email = 'service@reisebuero-sonnenschein.de', contact_source = 'manuell', contact_suggestion = 'datenschutz@reisebuero-sonnenschein.de' WHERE key = 'domain:reisebuero-sonnenschein.de'");
 }
 
-start({ dataDir, onStore: seed, open: !process.argv.includes('--no-open'), port: Number(process.env.DATAWIPE_PORT || 4748) });
+start({ dataDir, onStore: seed, open: !process.argv.includes('--no-open'), port: Number(arg('port') || process.env.DATAWIPE_PORT || 4748) });

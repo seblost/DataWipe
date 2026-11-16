@@ -78,6 +78,9 @@ export async function scanFolder(client, folder, state, onMessage) {
       if (!from?.address) continue;
       count++;
       onMessage({
+        uid: msg.uid,
+        messageId: msg.envelope?.messageId || null,
+        inReplyTo: msg.envelope?.inReplyTo || null,
         address: from.address.toLowerCase(),
         name: from.name || '',
         date: msg.envelope.date ? new Date(msg.envelope.date).toISOString() : null,

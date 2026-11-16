@@ -25,7 +25,8 @@ Der Browser öffnet sich mit `http://127.0.0.1:4747`. Alternativ startest du die
 `DataWipe.cmd`. Beenden mit Strg+C im Konsolenfenster.
 
 **Ausprobieren ohne echtes Postfach:** `npm run demo` (Port 4748) startet mit erfundenen Beispieldaten. Im
-Demo-Modus wird nichts versendet. Mit `npm run demo -- --reset` setzt du die Beispieldaten zurück.
+Demo-Modus wird nichts versendet. Mit `npm run demo -- --reset` setzt du die Beispieldaten zurück. Mit
+`--port=<Port>` und `--dir=<Ordner>` laufen mehrere Demo-Instanzen parallel.
 
 ## Ablauf
 
@@ -45,6 +46,41 @@ Demo-Modus wird nichts versendet. Mit `npm run demo -- --reset` setzt du die Bei
 
 Unternehmen, die nur ein **Webformular** akzeptieren (z. B. Google, Apple, Microsoft): Text kopieren, im
 Formular einreichen und den Entwurf als „manuell gesendet“ markieren. Die Frist wird dann trotzdem überwacht.
+
+### Datensammler (Auskunfteien & Adresshändler)
+
+SCHUFA, Creditreform Boniversum, CRIF, Experian, AZ Direct, Deutsche Post Direkt & Co. haben oft Daten über
+dich, ohne dir je geschrieben zu haben. Deshalb tauchen sie beim Postfach-Scan nicht auf. Unter
+**Datensammler** wählst du sie direkt aus. Die Kontaktadresse ermittelt die Web-Suche.
+
+- Datensammler kennen dich nicht per E-Mail. Deshalb fügt DataWipe **nur in Schreiben an sie** Geburtsdatum
+  und frühere Anschriften ein (Profil → „Nur für Datensammler“).
+- **Auskunfteien:** Korrekte Einträge darf eine Auskunftei meist behalten. Die Auskunft lohnt sich trotzdem,
+  weil du nur so falsche oder veraltete Einträge findest.
+- **Adresshändler:** Der Widerspruch gegen Werbung (Art. 21 Abs. 2) braucht keine Begründung, die Löschung ist
+  gut durchsetzbar.
+
+### Wächter nach der Löschung
+
+Markierst du eine Löschung als bestätigt, überwacht DataWipe das Unternehmen. Schreibt es dir nach einer
+Karenzzeit (Standard 7 Tage) trotzdem, zum Beispiel einen Newsletter, wird die Mail beim nächsten Scan oder
+Antwort-Abgleich als **Verstoß** mit Datum und Betreff festgehalten. Antworten auf deine Anfrage zählen nicht.
+Im Vorgang kannst du dann:
+
+- **Widerspruch senden:** Das Schreiben listet die Mails auf und setzt eine Nachfrist. Der Vorgang wird
+  wieder geöffnet.
+- **Beschwerde vorbereiten:** Der Beschwerdetext für die Aufsichtsbehörde enthält die Mails als Belege.
+- **Verstöße ignorieren:** Für erlaubte Mails, etwa eine Rechnung.
+
+### Kontakte aus Antworten lernen
+
+Antwortet ein Unternehmen auf deine Anfrage, merkt sich DataWipe die Absenderadresse:
+
+- Fehlt ein Kontakt oder ist er nur geraten oder aus der Liste, übernimmt DataWipe eine
+  Datenschutz-Adresse (`privacy@`, `datenschutz@`, `dpo@` …) automatisch. Offene Entwürfe werden angepasst.
+- Einen **manuell** eingetragenen Kontakt überschreibt DataWipe nie. Dann erscheint ein **Vorschlag** zum
+  Übernehmen (Filter „Kontakt-Vorschlag aus Antwort“).
+- `noreply@`-Adressen werden ignoriert.
 
 ## Postfach-Einstellungen
 
