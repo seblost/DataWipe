@@ -97,16 +97,27 @@ function deadlineBadge(c) {
   return h('span', { class: 'badge', title: fmtDate(c.due_at) }, `bis ${fmtDate(c.due_at)}`);
 }
 
-const PHASE_CLASS = {
-  access_draft: 'warn', access_sent: 'info', access_answered: 'ok', erasure_draft: 'warn', erasure_sent: 'info', erasure_confirmed: 'ok', closed: '',
+// Farbe = Stufe (Auskunft / Antwort da / Löschung / fertig), Form = Zustand (Entwurf / wartet / erledigt)
+const PHASE_STYLE = {
+  access_draft: 'access draft', access_sent: 'access wait', access_answered: 'answered done',
+  erasure_draft: 'erasure draft', erasure_sent: 'erasure wait', erasure_confirmed: 'final done', closed: 'closed',
 };
+// Fortschritt im Zwei-Stufen-Ablauf: 0–4 erledigte Schritte
+const PHASE_STEP = { access_draft: 0, access_sent: 1, access_answered: 2, erasure_draft: 2, erasure_sent: 3, erasure_confirmed: 4 };
 const PHASE_LABEL = {
   access_draft: 'Auskunft: Entwurf', access_sent: 'Auskunft angefragt', access_answered: 'Auskunft erhalten',
   erasure_draft: 'Löschung: Entwurf', erasure_sent: 'Löschung beantragt', erasure_confirmed: 'Löschung bestätigt', closed: 'Geschlossen',
 };
 function phaseBadge(phase, closed) {
-  if (closed && phase !== 'erasure_confirmed') return h('span', { class: 'badge' }, 'Geschlossen');
-  return h('span', { class: `badge ${PHASE_CLASS[phase] || ''}` }, PHASE_LABEL[phase] || phase);
+  if (closed && phase !== 'erasure_confirmed') return h('span', { class: 'phase closed' }, 'Geschlossen');
+  return h('span', { class: `phase ${PHASE_STYLE[phase] || 'closed'}` }, PHASE_LABEL[phase] || phase);
+}
+function phaseTrack(phase, closed) {
+  if (closed && phase !== 'erasure_confirmed') return null;
+  const step = PHASE_STEP[phase] ?? 0;
+  const names = ['Auskunft angefragt', 'Auskunft erhalten', 'Löschung beantragt', 'Löschung bestätigt'];
+  return h('div', { class: `phase-track ${(PHASE_STYLE[phase] || '').split(' ')[0]}`, title: `${step} von 4 Schritten: ${names.slice(0, step).join(' → ') || 'noch nichts gesendet'}` },
+    names.map((_, i) => h('span', { class: i < step ? 'on' : '' })));
 }
 
 const SOURCE_LABEL = { liste: ['Liste – bitte prüfen', 'warn'], web: ['Web-Suche', 'info'], heuristik: ['Geraten', 'warn'], manuell: ['Manuell', 'ok'], antwort: ['Aus Antwort', 'ok'] };
@@ -692,7 +703,7 @@ async function viewCases() {
             e.stopPropagation(); e.target.checked ? ui.caseSelection.add(k.id) : ui.caseSelection.delete(k.id); rerender();
           } }) : ''),
         h('td', {}, h('b', {}, k.company_name), h('div', { class: 'small muted' }, k.account_email || '')),
-        h('td', {}, phaseBadge(k.phase, k.closed_at)),
+        h('td', {}, phaseBadge(k.phase, k.closed_at), phaseTrack(k.phase, k.closed_at)),
         h('td', { class: 'mono small' }, k.contact_email || h('span', { class: 'badge bad' }, 'fehlt')),
         h('td', {}, deadlineBadge(k)),
         h('td', {}, h('div', { class: 'row' },

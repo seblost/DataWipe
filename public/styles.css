@@ -16,6 +16,10 @@
   --bad-soft: #fde8e6;
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
   --radius: 10px;
+  /* Stufen-Farben für Anfrage-Status */
+  --st-access: #2f5bea;   --st-access-soft: #e8eeff;
+  --st-answered: #0b7a84; --st-answered-soft: #dcf3f4;
+  --st-erasure: #7b3fd4;  --st-erasure-soft: #f1e8fd;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -36,6 +40,9 @@
     --bad: #ff7a6e;
     --bad-soft: #3d1c19;
     --shadow: none;
+    --st-access: #7e9bff;   --st-access-soft: #222b48;
+    --st-answered: #45c9d2; --st-answered-soft: #12302f;
+    --st-erasure: #bb93ff;  --st-erasure-soft: #2d2245;
     color-scheme: dark;
   }
 }
@@ -140,6 +147,34 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .badge.warn { background: var(--warn-soft); color: var(--warn); }
 .badge.bad { background: var(--bad-soft); color: var(--bad); }
 .badge.info { background: var(--accent-soft); color: var(--accent); }
+
+/* Anfrage-Status: Farbe = Stufe, Form = Zustand */
+.phase {
+  --ph: var(--muted); --ph-soft: var(--surface-2);
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 11.5px; font-weight: 600; line-height: 18px; white-space: nowrap;
+  padding: 0 9px 0 7px; border-radius: 999px; border: 1px solid transparent;
+  background: var(--ph-soft); color: var(--ph);
+}
+.phase::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.phase.access { --ph: var(--st-access); --ph-soft: var(--st-access-soft); }
+.phase.answered { --ph: var(--st-answered); --ph-soft: var(--st-answered-soft); }
+.phase.erasure { --ph: var(--st-erasure); --ph-soft: var(--st-erasure-soft); }
+.phase.final { --ph: var(--ok); --ph-soft: var(--ok-soft); }
+/* Entwurf: noch nicht gesendet → gestrichelt, hohler Punkt */
+.phase.draft { background: transparent; border: 1px dashed currentColor; }
+.phase.draft::before { background: transparent; box-shadow: inset 0 0 0 1.5px currentColor; }
+/* Erledigt: Häkchen statt Punkt */
+.phase.done::before { content: "✓"; width: auto; height: auto; background: none; font-size: 11px; font-weight: 700; }
+.phase.final { background: var(--ok); color: var(--surface); }
+.phase.closed::before { border-radius: 1px; width: 8px; height: 2px; }
+
+.phase-track { display: flex; gap: 3px; margin-top: 5px; width: 92px; }
+.phase-track span { flex: 1; height: 3px; border-radius: 2px; background: var(--border); }
+.phase-track.access span.on { background: var(--st-access); }
+.phase-track.answered span.on { background: var(--st-answered); }
+.phase-track.erasure span.on { background: var(--st-erasure); }
+.phase-track.final span.on { background: var(--ok); }
 
 .notice { border-radius: var(--radius); padding: 12px 14px; margin-bottom: 16px; border: 1px solid var(--border); background: var(--surface-2); }
 .notice.warn { background: var(--warn-soft); border-color: transparent; }
