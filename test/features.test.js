@@ -163,7 +163,9 @@ test('Normale Unternehmen bekommen kein Geburtsdatum', () => {
 
 test('Migration: bestehende Datenbank ohne neue Spalten wird aktualisiert', () => {
   const store = new Store(':memory:');
-  assert.equal(store.get('PRAGMA user_version').user_version, 1);
+  assert.equal(store.get('PRAGMA user_version').user_version, 2);
   const cols = store.all('PRAGMA table_info(companies)').map((c) => c.name);
   for (const col of ['kind', 'category', 'contact_suggestion']) assert.ok(cols.includes(col));
+  const msgCols = store.all('PRAGMA table_info(messages)').map((c) => c.name);
+  for (const col of ['imap_folder', 'imap_uid', 'filed_folder']) assert.ok(msgCols.includes(col));
 });

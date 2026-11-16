@@ -1,6 +1,7 @@
 import { withImap, listFolders, scanFolder, findSentFolder } from './mail/imap.js';
 import { upsertSenders } from './companies.js';
 import { loadWatch, violationTarget, recordViolation, sourceKeyFor } from './watch.js';
+import { isFilingFolder } from './filing.js';
 
 /** Scannt die Kopfzeilen eines Postfachs und gruppiert Absender nach Unternehmen. */
 export async function scanAccount(store, account, ctx) {
@@ -13,7 +14,8 @@ export async function scanAccount(store, account, ctx) {
       if (sent) store.run('UPDATE accounts SET sent_folder = ? WHERE id = ?', sent, account.id);
     }
     const chosen = account.scan_folders ? JSON.parse(account.scan_folders) : folders.filter((f) => f.defaultScan).map((f) => f.path);
-    const toScan = folders.filter((f) => chosen.includes(f.path));
+    // DataWipe-Ordner (einsortierte Antworten) nie als Absenderquelle zählen
+    const toScan = folders.filter((f) => chosen.includes(f.path) && !isFilingFolder(f.path, store.settings().fileRoot, f.delimiter));
     const aggregates = new Map();
     const watch = loadWatch(store);
     const suspicious = [];

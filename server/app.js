@@ -8,6 +8,7 @@ import { startJob, getJob, runningJobs, friendlyError } from './jobs.js';
 import { scanAccount } from './scan.js';
 import { listCompanies, companyDetail, mergeCompanies, setCompanyContact } from './companies.js';
 import { listBrokers, ensureBrokers, BROKER_CATEGORIES } from './brokers.js';
+import { cleanRoot, fileMessages, fileDemo, SUBFOLDERS } from './filing.js';
 import { heuristicCandidates, webLookup } from './contacts.js';
 import { languageFor } from './domains.js';
 import {
@@ -96,6 +97,8 @@ export function createApp(store, { token, port }) {
       watched: cases.filter((c) => c.watched).length,
       brokers: store.get("SELECT COUNT(*) n FROM companies WHERE kind = 'broker' AND id IN (SELECT company_id FROM cases)").n,
       suggestions: store.get("SELECT COUNT(*) n FROM companies WHERE contact_suggestion IS NOT NULL AND status = 'aktiv'").n,
+      unfiled: store.get("SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NULL").n,
+      filed: store.get("SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NOT NULL AND filed_folder != ''").n,
     };
     const byPhase = {};
     for (const c of cases) byPhase[c.phase] = (byPhase[c.phase] || 0) + 1;
@@ -127,6 +130,9 @@ export function createApp(store, { token, port }) {
     s.sendDelaySec = Math.min(300, Math.max(0, Number(s.sendDelaySec) || 0));
     s.reminderDays = Math.min(60, Math.max(7, Number(s.reminderDays) || 14));
     s.watchGraceDays = Math.min(60, Math.max(0, Number(s.watchGraceDays ?? 7)));
+    s.fileReplies = Boolean(s.fileReplies);
+    s.fileMarkAutoSeen = Boolean(s.fileMarkAutoSeen);
+    s.fileRoot = cleanRoot(s.fileRoot);
     s.webLookup = Boolean(s.webLookup);
     store.setSetting('settings', s);
     res.json(store.settings());
@@ -359,9 +365,34 @@ export function createApp(store, { token, port }) {
     res.json({ jobId: job.id });
   });
 
+  // Postfach aufräumen: bereits zugeordnete Antworten jetzt einsortieren
+  api.get('/filing', (req, res) => res.json({ root: cleanRoot(store.settings().fileRoot), subfolders: Object.values(SUBFOLDERS) }));
+  api.post('/file-replies', (req, res) => {
+    if (runningJobs().some((j) => j.type === 'sync' || j.type === 'file')) throw httpError(409, 'Es läuft bereits ein Abgleich');
+    const job = startJob('file', async (ctx) => {
+      if (store.settings().demo) return fileDemo(store);
+      const total = { filed: 0, missing: 0, errors: [] };
+      for (const acc of store.all('SELECT * FROM accounts')) {
+        ctx.update(`Sortiere Antworten in ${acc.email} ein …`);
+        try {
+          const r = await withImap(acc, (client) => fileMessages(client, store, acc, ctx));
+          total.filed += r.filed;
+          total.missing += r.missing;
+        } catch (e) {
+          total.errors.push(`${acc.email}: ${friendlyError(e)}`);
+        }
+      }
+      return total;
+    });
+    res.json({ jobId: job.id });
+  });
+
   api.post('/sync', (req, res) => {
     const job = startJob('sync', async (ctx) => {
-      if (store.settings().demo) return syncDemo(store);
+      if (store.settings().demo) {
+        const r = syncDemo(store);
+        return store.settings().fileReplies ? { ...r, filed: fileDemo(store).filed } : r;
+      }
       const accounts = store.all('SELECT * FROM accounts');
       const total = { matched: 0, bounces: 0, errors: [] };
       for (const acc of accounts) {

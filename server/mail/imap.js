@@ -36,6 +36,7 @@ export async function listFolders(client) {
     .map((f) => ({
       path: f.path,
       name: f.name,
+      delimiter: f.delimiter || '/',
       specialUse: f.specialUse || null,
       defaultScan: !SKIP_USE.has(f.specialUse),
     }));

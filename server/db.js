@@ -129,6 +129,12 @@ const MIGRATIONS = [
   );
   CREATE INDEX IF NOT EXISTS idx_violations_case ON violations(case_id);
   `,
+  // v2: Postfach aufräumen – Fundort eingehender Mails und Zielordner nach dem Einsortieren
+  `
+  ALTER TABLE messages ADD COLUMN imap_folder TEXT;
+  ALTER TABLE messages ADD COLUMN imap_uid INTEGER;
+  ALTER TABLE messages ADD COLUMN filed_folder TEXT;
+  `,
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -136,6 +142,9 @@ export const DEFAULT_SETTINGS = {
   sendDelaySec: 15,
   reminderDays: 14,
   watchGraceDays: 7,
+  fileReplies: false,        // Antworten im Postfach automatisch in Unterordner verschieben
+  fileRoot: 'DataWipe',      // Hauptordner dafür
+  fileMarkAutoSeen: true,    // automatische Antworten beim Einsortieren als gelesen markieren
   demo: false,
 };
 

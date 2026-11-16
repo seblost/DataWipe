@@ -4,6 +4,7 @@ import { nowIso } from './dates.js';
 import { SUBJECT_HINT, AUTO_SUBJECT, BOUNCE_SUBJECT, splitIds } from './mailmatch.js';
 import { learnContactFromReply } from './companies.js';
 import { loadWatch, violationTarget, recordViolation, sourceKeyFor } from './watch.js';
+import { fileMessages, isFilingFolder, unfiled } from './filing.js';
 
 /**
  * Gleicht das Postfach ab:
@@ -27,8 +28,10 @@ export async function syncReplies(store, account, ctx) {
   );
   const allSent = [...outgoing, ...manualSent];
   const watch = loadWatch(store);
-  if (!allSent.length && !watch.size) {
-    return { matched: 0, bounces: 0, violations: 0, learned: 0, note: 'Keine versendeten Anfragen für dieses Postfach' };
+  const settings = store.settings();
+  const wantsFiling = settings.fileReplies && unfiled(store, account.id).length > 0;
+  if (!allSent.length && !watch.size && !wantsFiling) {
+    return { matched: 0, bounces: 0, violations: 0, learned: 0, filed: 0, note: 'Keine versendeten Anfragen für dieses Postfach' };
   }
 
   const byMsgId = new Map(outgoing.filter((m) => m.message_id).map((m) => [m.message_id, m]));
@@ -51,15 +54,18 @@ export async function syncReplies(store, account, ctx) {
   const contactEmails = new Map(cases.filter((k) => k.contact_email).map((k) => [k.contact_email.toLowerCase(), k]));
   const own = new Set(store.all('SELECT email FROM accounts').map((a) => a.email.toLowerCase()));
   const earliest = [...firstSent.values(), watch.earliest].filter(Boolean).sort()[0];
-  const since = new Date(new Date(earliest).getTime() - 24 * 3600 * 1000);
+  const since = earliest ? new Date(new Date(earliest).getTime() - 24 * 3600 * 1000) : null;
+  let filed = 0;
 
   let matched = 0;
   let bounces = 0;
   let violations = 0;
   let learned = 0;
   await withImap(account, async (client) => {
-    const folders = (await listFolders(client)).filter((f) => !['\\Trash', '\\Drafts', '\\Sent', '\\All'].includes(f.specialUse));
-    for (let i = 0; i < folders.length; i++) {
+    const folders = (await listFolders(client))
+      .filter((f) => !['\\Trash', '\\Drafts', '\\Sent', '\\All'].includes(f.specialUse))
+      .filter((f) => !isFilingFolder(f.path, settings.fileRoot, f.delimiter)); // bereits einsortierte Mails
+    for (let i = 0; since && i < folders.length; i++) {
       const folder = folders[i].path;
       ctx.update(`Prüfe „${folder}“ auf Antworten (${i + 1}/${folders.length}) …`, i / folders.length);
       let items;
@@ -115,11 +121,11 @@ export async function syncReplies(store, account, ctx) {
         store.tx(() => {
           store.run(
             `INSERT INTO messages(case_id, direction, kind, from_addr, to_addr, subject, body, message_id, in_reply_to,
-               date, status, attachments, auto_reply, reviewed, source_key)
-             VALUES(?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, 0, ?)`,
+               date, status, attachments, auto_reply, reviewed, source_key, imap_folder, imap_uid)
+             VALUES(?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, 0, ?, ?, ?)`,
             target, isBounce ? 'bounce' : 'reply', it.from, account.email, it.subject, parsed.text || '',
             it.messageId, it.inReplyTo, it.date || nowIso(), JSON.stringify(parsed.attachments || []),
-            autoReply ? 1 : 0, sourceKey,
+            autoReply ? 1 : 0, sourceKey, folder, it.uid,
           );
           if (isBounce && bouncedMsg) store.run("UPDATE messages SET status = 'bounced' WHERE id = ?", bouncedMsg.id);
           store.run("UPDATE cases SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", target);
@@ -136,9 +142,18 @@ export async function syncReplies(store, account, ctx) {
         }
       }
     }
+    // Postfach aufräumen: zugeordnete Antworten in DataWipe-Ordner verschieben
+    if (settings.fileReplies) {
+      ctx.update('Sortiere Antworten in Ordner ein …', 0.98);
+      try {
+        filed = (await fileMessages(client, store, account, ctx)).filed;
+      } catch (e) {
+        ctx.log(`Einsortieren fehlgeschlagen: ${e.message}`);
+      }
+    }
   });
   store.run("UPDATE accounts SET last_sync_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", account.id);
-  return { matched, bounces, violations, learned };
+  return { matched, bounces, violations, learned, filed };
 }
 
 /** Demo-Modus: simuliert eine Antwort auf die älteste unbeantwortete Anfrage. */

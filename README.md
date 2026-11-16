@@ -72,6 +72,26 @@ Im Vorgang kannst du dann:
 - **Beschwerde vorbereiten:** Der Beschwerdetext für die Aufsichtsbehörde enthält die Mails als Belege.
 - **Verstöße ignorieren:** Für erlaubte Mails, etwa eine Rechnung.
 
+### Postfach aufräumen
+
+Unter **Profil & Einstellungen → Postfach aufräumen** kannst du einstellen, dass DataWipe die zugeordneten
+Antworten bei jedem „Auf Antworten prüfen“ in eigene Ordner deines Postfachs **verschiebt** (nichts wird
+gelöscht):
+
+```
+DataWipe/
+├── Auskünfte                 Antworten auf Auskunftsersuchen
+├── Löschungen                Antworten auf Löschanträge und Widersprüche
+├── Automatische Antworten    Eingangsbestätigungen, Tickets, Abwesenheitsnotizen
+└── Unzustellbar              Rückläufer
+```
+
+- Der Name des Hauptordners ist frei wählbar. Fehlende Ordner legt DataWipe selbst an.
+- Automatische Antworten werden auf Wunsch als gelesen markiert.
+- Mit „Jetzt einsortieren“ räumst du auch Antworten auf, die schon vorher zugeordnet wurden.
+- Newsletter und andere Mails bleiben, wo sie sind. Die DataWipe-Ordner werden beim Scan nicht als
+  Absenderquelle gezählt.
+
 ### Kontakte aus Antworten lernen
 
 Antwortet ein Unternehmen auf deine Anfrage, merkt sich DataWipe die Absenderadresse:

@@ -203,6 +203,7 @@ function syncReplies(after) {
     h('p', {}, `${r.matched} neue Antwort(en), ${r.bounces} Unzustellbar-Meldung(en) zugeordnet.`),
     r.learned ? h('p', {}, `💡 ${r.learned} Datenschutz-Kontakt(e) aus Antworten gelernt.`) : null,
     r.violations ? h('p', {}, h('b', {}, `⚠ ${r.violations} Mail(s) von Unternehmen trotz bestätigter Löschung.`), ' Details im jeweiligen Vorgang.') : null,
+    r.filed ? h('p', {}, `📁 ${r.filed} Antwort(en) im Postfach einsortiert.`) : null,
     r.note ? h('p', { class: 'small' }, r.note) : null,
     r.errors?.length ? h('ul', {}, r.errors.map((e) => h('li', {}, e))) : null), { after });
 }
@@ -293,6 +294,9 @@ async function viewDashboard() {
       h('b', {}, '⚠ Trotz bestätigter Löschung angeschrieben: '),
       s.attention.filter((k) => k.violations).map((k, i) => [i ? ', ' : '', h('a', { href: `#/cases/${k.id}` }, `${k.company_name} (${k.violations}×)`)]),
       ' – du kannst Widerspruch einlegen oder dich direkt bei der Aufsichtsbehörde beschweren.') : null,
+    !s.settings.fileReplies && c.unfiled >= 3 ? h('div', { class: 'notice info small' },
+      `📁 ${c.unfiled} Antworten von Unternehmen liegen noch in deinem Postfach verteilt. DataWipe kann sie automatisch in eigene Ordner einsortieren. `,
+      h('a', { href: '#/settings' }, 'Einrichten →')) : null,
     c.suggestions ? h('div', { class: 'notice info small' }, `💡 Für ${c.suggestions} Unternehmen gibt es einen Kontakt-Vorschlag aus einer Antwort. `,
       h('a', { href: '#/companies', onClick: () => { ui.companyFilter = 'vorschlag'; } }, 'Ansehen →')) : null,
     h('div', { class: 'grid grid-2' },
@@ -985,11 +989,13 @@ function messageCard(k, m) {
       h('div', {}, h('b', {}, `↓ ${KIND[m.kind]}`), ' ', h('span', { class: 'muted small' }, `von ${m.from_addr} · ${fmtDateTime(m.date)}`)),
       h('div', { class: 'row' },
         !m.reviewed ? h('span', { class: 'badge warn' }, 'Neu') : null,
-        m.auto_reply ? h('span', { class: 'badge', title: 'Automatische Antwort – stoppt die Frist nicht' }, 'Automatische Antwort') : null)),
+        m.auto_reply ? h('span', { class: 'badge', title: 'Automatische Antwort – stoppt die Frist nicht' }, 'Automatische Antwort') : null,
+        m.filed_folder ? h('span', { class: 'badge folder', title: 'In deinem Postfach in diesen Ordner verschoben' }, `📁 ${m.filed_folder}`) : null)),
     h('div', { class: 'msg-body' },
       h('p', {}, h('b', {}, m.subject)),
       h('pre', {}, m.body || '(kein Textinhalt)'),
-      m.attachments.length ? h('p', { class: 'small' }, '📎 Anhänge: ', m.attachments.join(', '), h('span', { class: 'muted' }, ' – öffne sie in deinem Mailprogramm.')) : null,
+      m.attachments.length ? h('p', { class: 'small' }, '📎 Anhänge: ', m.attachments.join(', '),
+        h('span', { class: 'muted' }, m.filed_folder ? ` – zu finden in deinem Mailprogramm im Ordner „${m.filed_folder}“.` : ' – öffne sie in deinem Mailprogramm.')) : null,
       h('div', { class: 'row' },
         !m.reviewed ? h('button', { class: 'small', onClick: async () => { await api('PATCH', `/messages/${m.id}`, { reviewed: true }); rerender(); } }, 'Als gelesen markieren') : null,
         h('button', { class: 'small', onClick: () => copyText(m.body || '') }, 'Text kopieren'))));
@@ -1068,9 +1074,60 @@ function complaintDialog(c) {
   });
 }
 
+// ---------------------------------------------------------------- Postfach aufräumen
+const FOLDER_HINT = {
+  'Auskünfte': 'Antworten auf deine Auskunftsersuchen',
+  'Löschungen': 'Antworten auf Löschanträge und Widersprüche',
+  'Automatische Antworten': 'Eingangsbestätigungen, Ticket-Mails, Abwesenheitsnotizen',
+  'Unzustellbar': 'Rückläufer, wenn eine Adresse nicht existiert',
+};
+
+function filingCard(settings, state, filing, field) {
+  const enabled = h('input', { type: 'checkbox', checked: settings.fileReplies });
+  const root = h('input', { type: 'text', value: settings.fileRoot || 'DataWipe', maxlength: 40 });
+  const markSeen = h('input', { type: 'checkbox', checked: settings.fileMarkAutoSeen });
+  const tree = h('div', { class: 'folder-tree' });
+  const drawTree = () => tree.replaceChildren(
+    h('div', { class: 'ft-root' }, '📁 ', h('b', {}, root.value.trim() || 'DataWipe')),
+    ...filing.subfolders.map((s) => h('div', { class: 'ft-sub' }, h('span', {}, `📁 ${s}`), h('span', { class: 'muted small' }, FOLDER_HINT[s] || ''))));
+  root.addEventListener('input', drawTree);
+  drawTree();
+  const options = h('div', { class: 'filing-options' },
+    field('Name des Hauptordners', root, 'Wird bei Bedarf in deinem Postfach angelegt – nur Buchstaben, Ziffern, Leerzeichen, - und _.'),
+    tree,
+    h('label', { class: 'check' }, markSeen, 'Automatische Antworten dabei als gelesen markieren'));
+  const sync = () => options.classList.toggle('disabled', !enabled.checked);
+  enabled.addEventListener('change', sync);
+  sync();
+
+  const save = async () => {
+    app.settings = await api('PUT', '/settings', { fileReplies: enabled.checked, fileRoot: root.value, fileMarkAutoSeen: markSeen.checked });
+    root.value = app.settings.fileRoot;
+    drawTree();
+  };
+  const unfiled = state.counts.unfiled;
+  return h('div', { class: 'card' },
+    h('h2', {}, '📁 Postfach aufräumen'),
+    h('p', { class: 'small muted' }, 'Antworten der Unternehmen werden nach dem Zuordnen in eigene Ordner in deinem Postfach verschoben – so bleibt dein Posteingang übersichtlich. Es wird nichts gelöscht, und DataWipe zeigt die Mails weiterhin im jeweiligen Vorgang.'),
+    h('div', { class: 'field' }, h('label', { class: 'check' }, enabled, h('b', {}, 'Antworten automatisch einsortieren')),
+      h('div', { class: 'hint' }, 'Passiert bei jedem „Auf Antworten prüfen“. Newsletter und sonstige Mails bleiben, wo sie sind.')),
+    options,
+    h('div', { class: 'row' },
+      h('button', { class: 'primary', onClick: async () => { await save(); toast('Gespeichert', 'ok'); } }, 'Speichern'),
+      unfiled ? h('button', { onClick: async () => {
+        if (!(await confirmDialog('Jetzt einsortieren?', `${unfiled} bereits zugeordnete Antwort(en) werden in deinem Postfach in die Ordner unter „${root.value.trim() || 'DataWipe'}“ verschoben.`, 'Einsortieren'))) return;
+        await save();
+        await runJob('Antworten einsortieren', () => api('POST', '/file-replies'), (r) => h('div', { class: `notice ${r.errors?.length ? 'warn' : 'ok'}` },
+          h('p', {}, `📁 ${r.filed} Mail(s) einsortiert.`),
+          r.missing ? h('p', { class: 'small' }, `${r.missing} Mail(s) waren nicht mehr im ursprünglichen Ordner (gelöscht oder bereits verschoben).`) : null,
+          r.errors?.length ? h('ul', {}, r.errors.map((e) => h('li', {}, e))) : null), { after: rerender });
+      } }, `Jetzt einsortieren (${unfiled})`) : h('span', { class: 'small muted' }, state.counts.filed ? `✓ ${state.counts.filed} Antwort(en) einsortiert` : 'Noch keine Antworten zum Einsortieren')));
+}
+
 // ---------------------------------------------------------------- Einstellungen
 async function viewSettings() {
-  const [{ profile, authorities }, settings, state] = await Promise.all([api('GET', '/profile'), api('GET', '/settings'), api('GET', '/state')]);
+  const [{ profile, authorities }, settings, state, filing] = await Promise.all([
+    api('GET', '/profile'), api('GET', '/settings'), api('GET', '/state'), api('GET', '/filing')]);
   const p = {};
   const inp = (k, attrs = {}) => (p[k] = h('input', { type: 'text', value: profile[k] || '', ...attrs }));
   const stateSel = h('select', {}, h('option', { value: '' }, '– bitte wählen –'), authorities.map((a) => h('option', { value: a, selected: a === profile.state }, a)));
@@ -1119,6 +1176,7 @@ async function viewSettings() {
             app.settings = await api('PUT', '/settings', { webLookup: web.checked, sendDelaySec: Number(delay.value), reminderDays: Number(remind.value), watchGraceDays: Number(grace.value) });
             toast('Einstellungen gespeichert', 'ok');
           } }, 'Einstellungen speichern')),
+        filingCard(settings, state, filing, field),
         h('div', { class: 'card' },
           h('h2', {}, 'Export & Nachweis'),
           h('p', { class: 'small muted' }, 'Für deine Unterlagen oder eine Beschwerde bei der Aufsichtsbehörde.'),
