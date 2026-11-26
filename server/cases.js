@@ -32,23 +32,22 @@ function touch(store, caseId, fields = {}) {
   store.run(`UPDATE cases SET ${sets.join(', ')} WHERE id = ?`, ...Object.values(fields), caseId);
 }
 
-/** Alle eigenen E-Mail-Adressen, unter denen das Unternehmen dich kennt. */
+/**
+ * E-Mail-Adresse, unter der das Unternehmen dich in diesem Vorgang kennt.
+ * Jedes Postfach ist eine eigene Identität: Ein Schreiben nennt nur die Adresse des eigenen Postfachs,
+ * damit das Unternehmen deine Postfächer nicht miteinander verknüpfen kann.
+ */
 export function identityEmails(store, companyId, accountId) {
-  const rows = store.all(
-    `SELECT DISTINCT a.email FROM senders s JOIN accounts a ON a.id = s.account_id WHERE s.company_id = ?`,
-    companyId,
-  ).map((r) => r.email);
   const acc = store.get('SELECT email FROM accounts WHERE id = ?', accountId);
-  if (acc && !rows.includes(acc.email)) rows.unshift(acc.email);
-  return rows.length ? rows : [acc?.email].filter(Boolean);
+  return acc ? [acc.email] : [];
 }
 
-function pickAccount(store, companyId) {
-  const row = store.get(
+/** Postfächer, an die das Unternehmen geschrieben hat (meiste Mails zuerst). */
+function accountsForCompany(store, companyId) {
+  return store.all(
     `SELECT s.account_id, SUM(s.count) AS n FROM senders s JOIN accounts a ON a.id = s.account_id
-     WHERE s.company_id = ? GROUP BY s.account_id ORDER BY n DESC LIMIT 1`, companyId,
-  );
-  return row?.account_id ?? store.get('SELECT id FROM accounts ORDER BY id LIMIT 1')?.id ?? null;
+     WHERE s.company_id = ? GROUP BY s.account_id ORDER BY n DESC`, companyId,
+  ).map((r) => r.account_id);
 }
 
 function render(store, kind, caseRow, company, extra = {}) {
@@ -92,26 +91,42 @@ function insertDraft(store, caseId, kind, toAddr, tpl, extra = {}) {
   return Number(r.lastInsertRowid);
 }
 
-/** Stufe 1: legt für ausgewählte Unternehmen Auskunfts-Entwürfe an. */
-export function createAccessDrafts(store, companyIds) {
+/**
+ * Stufe 1: legt für ausgewählte Unternehmen Auskunfts-Entwürfe an – je Postfach ein eigener Vorgang.
+ * Mit accountId nur für dieses Postfach; ohne („alle Postfächer“) für jedes Postfach, an das das
+ * Unternehmen geschrieben hat.
+ */
+export function createAccessDrafts(store, companyIds, { accountId = null } = {}) {
   const created = [];
   const skipped = [];
+  const accEmail = (aid) => store.get('SELECT email FROM accounts WHERE id = ?', aid)?.email || '';
   store.tx(() => {
     for (const id of companyIds) {
       const company = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', id));
       if (!company) continue;
-      const open = store.get('SELECT id FROM cases WHERE company_id = ? AND closed_at IS NULL', id);
-      if (open) { skipped.push({ id, name: company.name, reason: 'Es läuft bereits ein Vorgang' }); continue; }
-      const accountId = pickAccount(store, id);
-      if (!accountId) { skipped.push({ id, name: company.name, reason: 'Kein Postfach eingerichtet' }); continue; }
+      const targets = accountId ? [accountId] : accountsForCompany(store, id);
+      if (accountId && !store.get('SELECT 1 FROM accounts WHERE id = ?', accountId)) {
+        skipped.push({ id, name: company.name, reason: 'Postfach nicht gefunden' });
+        continue;
+      }
+      if (!targets.length) {
+        skipped.push({ id, name: company.name, reason: 'Bitte zuerst ein Postfach auswählen, von dem aus gesendet wird' });
+        continue;
+      }
       // Die mitgelieferten Datensammler sind deutsche Unternehmen – unabhängig von ihrer Domain (.com)
       const language = company.kind === 'broker' ? 'de' : languageFor(company.domains, company.contact_email);
-      const r = store.run('INSERT INTO cases(company_id, account_id, phase, language) VALUES(?, ?, ?, ?)',
-        id, accountId, 'access_draft', language);
-      const caseId = Number(r.lastInsertRowid);
-      const caseRow = store.get('SELECT * FROM cases WHERE id = ?', caseId);
-      insertDraft(store, caseId, 'access', company.contact_email, render(store, 'access', caseRow, company));
-      created.push(caseId);
+      for (const aid of targets) {
+        if (store.get('SELECT 1 FROM cases WHERE company_id = ? AND account_id = ? AND closed_at IS NULL', id, aid)) {
+          skipped.push({ id, name: company.name, reason: `Für ${accEmail(aid)} läuft bereits ein Vorgang` });
+          continue;
+        }
+        const r = store.run('INSERT INTO cases(company_id, account_id, phase, language) VALUES(?, ?, ?, ?)',
+          id, aid, 'access_draft', language);
+        const caseId = Number(r.lastInsertRowid);
+        const caseRow = store.get('SELECT * FROM cases WHERE id = ?', caseId);
+        insertDraft(store, caseId, 'access', company.contact_email, render(store, 'access', caseRow, company));
+        created.push(caseId);
+      }
     }
   });
   return { created, skipped };
@@ -197,12 +212,15 @@ export function caseFlags(store, caseRow) {
   return { overdue, unreviewed, bounced, hasDraft, draftIds, violations, watched, actions };
 }
 
-export function listCases(store) {
+/** Vorgänge, optional nur die eines Postfachs. */
+export function listCases(store, accountId = null) {
+  const acc = Number.isInteger(Number(accountId)) && Number(accountId) > 0 ? Number(accountId) : null;
   const rows = store.all(`
-    SELECT k.*, c.name AS company_name, c.contact_email, c.domains, a.email AS account_email,
+    SELECT k.*, c.name AS company_name, c.contact_email, c.domains, c.kind AS company_kind, a.email AS account_email,
       (SELECT MAX(date) FROM messages m WHERE m.case_id = k.id AND m.direction = 'in') AS last_reply_at
     FROM cases k JOIN companies c ON c.id = k.company_id LEFT JOIN accounts a ON a.id = k.account_id
-    ORDER BY k.updated_at DESC`);
+    ${acc ? 'WHERE k.account_id = ?' : ''}
+    ORDER BY k.updated_at DESC`, ...(acc ? [acc] : []));
   return rows.map((r) => ({ ...r, domains: JSON.parse(r.domains || '[]'), phase_label: PHASES[r.phase], ...caseFlags(store, r) }));
 }
 

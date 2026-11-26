@@ -103,7 +103,7 @@ export async function syncReplies(store, account, ctx) {
         if (!target) {
           // Wächter: schreibt ein Unternehmen nach bestätigter Löschung weiter?
           const v = !isBounce && violationTarget(watch, {
-            from: it.from, date: it.date, subject: it.subject, inReplyTo: it.inReplyTo,
+            accountId: account.id, from: it.from, date: it.date, subject: it.subject, inReplyTo: it.inReplyTo,
             references: it.references, newsletter: Boolean(it.listUnsubscribe),
           });
           if (v && recordViolation(store, v, {

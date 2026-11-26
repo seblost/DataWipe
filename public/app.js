@@ -1,8 +1,74 @@
 // DataWipe – Oberfläche (ohne externe Abhängigkeiten, alles lokal)
 const TOKEN = document.querySelector('meta[name="datawipe-token"]').content;
 const main = document.getElementById('main');
-const app = { settings: {}, profileComplete: false, companies: null };
+const app = { settings: {}, profileComplete: false, companies: null, accounts: null };
 const ui = { companyFilter: 'aktiv', companySearch: '', selection: new Set(), caseFilter: 'handlung', caseSelection: new Set() };
+
+// ---------------------------------------------------------------- Postfach-Auswahl
+// Jedes Postfach ist eine eigene Identität. „all“ = Zusatzansicht über alle Postfächer.
+const ACCOUNT_KEY = 'datawipe.account';
+try { ui.account = localStorage.getItem(ACCOUNT_KEY) || null; } catch { ui.account = null; }
+
+/** Gewähltes Postfach als ID, oder null für „Alle Postfächer“. */
+function currentAccount() {
+  return ui.account && ui.account !== 'all' ? Number(ui.account) : null;
+}
+/** Query-Parameter für die API, z. B. "?account=2". */
+function acctQ(prefix = '?') {
+  const id = currentAccount();
+  return id ? `${prefix}account=${id}` : '';
+}
+function accountById(id) {
+  return (app.accounts || []).find((a) => a.id === Number(id)) || null;
+}
+const multiAccount = () => (app.accounts || []).length > 1;
+
+/** Stellt sicher, dass die Auswahl zu den vorhandenen Postfächern passt (Standard: erstes Postfach). */
+function normalizeAccountChoice() {
+  const list = app.accounts || [];
+  let next = ui.account;
+  if (!list.length) next = 'all';
+  else if (next === 'all') next = list.length > 1 ? 'all' : String(list[0].id);
+  else if (!list.some((a) => String(a.id) === String(next))) next = String(list[0].id);
+  const changed = next !== ui.account;
+  ui.account = next;
+  try { localStorage.setItem(ACCOUNT_KEY, next); } catch { /* nur Komfort */ }
+  return changed;
+}
+
+function selectAccount(value) {
+  ui.account = String(value);
+  try { localStorage.setItem(ACCOUNT_KEY, ui.account); } catch { /* nur Komfort */ }
+  ui.selection.clear();
+  ui.caseSelection.clear();
+  ui.brokerSelection?.clear();
+  render.keepScroll = false;
+  render();
+}
+
+function drawAccountSwitcher() {
+  const box = document.getElementById('account-switcher');
+  const list = app.accounts || [];
+  box.hidden = !list.length;
+  if (!list.length) return box.replaceChildren();
+  const sel = h('select', { id: 'account-select', 'aria-label': 'Postfach auswählen', onChange: (e) => selectAccount(e.target.value) },
+    list.map((a) => h('option', { value: String(a.id), selected: String(a.id) === ui.account, title: a.label || a.email }, a.email)),
+    list.length > 1 ? h('option', { value: 'all', selected: ui.account === 'all' }, 'Alle Postfächer') : null);
+  box.replaceChildren(h('label', { for: 'account-select' }, '📬 Postfach'), list.length > 1 ? sel : h('div', { class: 'single-account mono' }, list[0].email));
+}
+
+/** Kennzeichnung des aktuellen Bereichs in Seitentiteln */
+function scopeChip() {
+  if (!multiAccount()) return null;
+  const a = accountById(currentAccount());
+  return h('span', { class: `scope-chip ${a ? '' : 'all'}`, title: a ? 'Es wird nur dieses Postfach angezeigt' : 'Zusatzansicht über alle Postfächer' }, a ? `📬 ${a.email}` : '📬 Alle Postfächer');
+}
+/** Kleine Postfach-Kennzeichnung für Zeilen in der Ansicht „Alle Postfächer“ */
+function accountTag(idOrEmail) {
+  if (!multiAccount() || currentAccount()) return null;
+  const email = typeof idOrEmail === 'number' ? accountById(idOrEmail)?.email : idOrEmail;
+  return email ? h('span', { class: 'badge acct' }, email) : null;
+}
 
 // ---------------------------------------------------------------- Hilfsfunktionen
 async function api(method, path, body) {
@@ -150,14 +216,14 @@ async function copyText(text) {
 }
 
 async function downloadCsv() {
-  const res = await fetch('/api/export.csv', { headers: { 'x-datawipe-token': TOKEN } });
+  const res = await fetch(`/api/export.csv${acctQ()}`, { headers: { 'x-datawipe-token': TOKEN } });
   const blob = await res.blob();
   const a = h('a', { href: URL.createObjectURL(blob), download: `datawipe-export-${new Date().toISOString().slice(0, 10)}.csv` });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 function openReport(ids) {
-  window.open(`/report?t=${encodeURIComponent(TOKEN)}${ids ? `&ids=${ids.join(',')}` : ''}`, '_blank', 'noopener');
+  window.open(`/report?t=${encodeURIComponent(TOKEN)}${ids ? `&ids=${ids.join(',')}` : acctQ('&')}`, '_blank', 'noopener');
 }
 
 /** Startet eine Hintergrundaufgabe und zeigt den Fortschritt an. */
@@ -227,6 +293,7 @@ async function render() {
   const params = hash.match(route[0])?.slice(1) || [];
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === route[1]));
   try {
+    if (!app.accounts) await refreshGlobal(); // Postfächer kennen, bevor die Ansicht gefiltert lädt
     const node = await route[2](...params);
     if (seq !== renderSeq) return;
     const scroll = window.scrollY;
@@ -244,7 +311,10 @@ window.addEventListener('hashchange', () => { render.keepScroll = false; render(
 
 async function refreshGlobal() {
   try {
-    const s = await api('GET', '/state');
+    let s = await api('GET', `/state${acctQ()}`);
+    app.accounts = s.accounts;
+    if (normalizeAccountChoice()) s = await api('GET', `/state${acctQ()}`);
+    drawAccountSwitcher();
     app.settings = s.settings;
     app.profileComplete = s.profileComplete;
     app.state = s;
@@ -264,13 +334,13 @@ function pageHead(title, subtitle, ...actions) {
 
 // ---------------------------------------------------------------- Übersicht
 async function viewDashboard() {
-  const s = await api('GET', '/state');
+  const s = await api('GET', `/state${acctQ()}`);
   const c = s.counts;
   const onboarding = !c.accounts || !s.profileComplete || !c.companies;
   const stat = (num, lbl, href, cls = '') => h('a', { class: `stat ${cls}`, href }, h('div', { class: 'num' }, num), h('div', { class: 'lbl' }, lbl));
 
   return h('div', {},
-    pageHead('Übersicht', 'Finde heraus, wer deine Daten hat, und lass sie löschen.',
+    pageHead(['Übersicht ', scopeChip()], 'Finde heraus, wer deine Daten hat, und lass sie löschen.',
       c.open ? h('button', { onClick: () => syncReplies(rerender) }, '↻ Auf Antworten prüfen') : null),
     onboarding ? h('div', { class: 'card' },
       h('h2', {}, 'So funktioniert DataWipe'),
@@ -303,7 +373,7 @@ async function viewDashboard() {
       h('div', { class: 'card' },
         h('h2', {}, 'Braucht deine Aufmerksamkeit'),
         s.attention.length ? h('ul', { class: 'list' }, s.attention.map((k) => h('li', {},
-          h('div', {}, h('a', { href: `#/cases/${k.id}` }, k.company_name), ' ', phaseBadge(k.phase, k.closed_at)),
+          h('div', {}, h('a', { href: `#/cases/${k.id}` }, k.company_name), ' ', phaseBadge(k.phase, k.closed_at), ' ', accountTag(k.account_email)),
           h('div', { class: 'row' },
             k.violations ? watchBadge(k) : null,
             k.unreviewed ? h('span', { class: 'badge warn' }, 'Neue Antwort') : null,
@@ -313,7 +383,7 @@ async function viewDashboard() {
       h('div', { class: 'card' },
         h('h2', {}, 'Nächste Fristen'),
         s.upcoming.length ? h('ul', { class: 'list' }, s.upcoming.map((k) => h('li', {},
-          h('div', {}, h('a', { href: `#/cases/${k.id}` }, k.company_name), h('div', { class: 'small muted' }, PHASE_LABEL[k.phase])),
+          h('div', {}, h('a', { href: `#/cases/${k.id}` }, k.company_name), ' ', accountTag(k.account_email), h('div', { class: 'small muted' }, PHASE_LABEL[k.phase])),
           deadlineBadge(k)))) : h('p', { class: 'empty' }, 'Keine laufenden Fristen'),
       ),
     ),
@@ -333,9 +403,14 @@ async function viewAccounts() {
     pageHead('Postfächer', 'Verbinde deine E-Mail-Konten per IMAP (lesen) und SMTP (senden).',
       h('button', { class: 'primary', onClick: () => accountForm() }, '+ Postfach hinzufügen')),
     accounts.length ? null : h('div', { class: 'card' }, h('p', { class: 'empty' }, 'Noch kein Postfach verbunden.')),
-    accounts.map((a) => h('div', { class: 'card' },
+    accounts.length > 1 ? h('div', { class: 'notice info small' },
+      h('b', {}, 'Mehrere Postfächer = mehrere Identitäten. '),
+      'Unternehmen, Anfragen und Fristen werden je Postfach getrennt geführt. Schreibt ein Unternehmen an zwei deiner Adressen, bekommt es zwei getrennte Anfragen, die jeweils nur die eigene Adresse nennen. Welches Postfach du gerade siehst, wählst du links oben.') : null,
+    accounts.map((a) => h('div', { class: `card ${multiAccount() && currentAccount() === a.id ? 'account-current' : ''}` },
       h('div', { class: 'row' },
-        h('div', { class: 'grow' }, h('h2', {}, a.label || a.email), h('div', { class: 'mono muted' }, a.email)),
+        h('div', { class: 'grow' }, h('h2', {}, a.label || a.email, ' ',
+          multiAccount() && currentAccount() === a.id ? h('span', { class: 'badge info' }, 'Ausgewählt') : null), h('div', { class: 'mono muted' }, a.email)),
+        multiAccount() && currentAccount() !== a.id ? h('button', { onClick: () => { selectAccount(a.id); location.hash = '#/'; } }, 'Anzeigen') : null,
         h('button', { class: 'primary', onClick: () => scanAccount(a) }, a.last_scan_at ? '↻ Neue Mails scannen' : '🔍 Postfach scannen'),
         h('button', { onClick: () => folderDialog(a) }, 'Ordner'),
         h('button', { onClick: () => accountForm(a) }, 'Bearbeiten'),
@@ -500,7 +575,7 @@ const COMPANY_FILTERS = {
 };
 
 async function viewCompanies() {
-  const companies = await api('GET', '/companies');
+  const companies = await api('GET', `/companies${acctQ()}`);
   app.companies = companies;
   for (const id of [...ui.selection]) if (!companies.some((c) => c.id === id)) ui.selection.delete(id);
   const container = h('div');
@@ -540,11 +615,14 @@ async function viewCompanies() {
       return h('tr', { class: 'clickable', onClick: () => companyDialog(c.id) },
         h('td', { onClick: (e) => { e.stopPropagation(); if (e.target !== cb) cb.click(); } }, cb),
         h('td', {}, h('div', {}, h('b', {}, c.name), ' ', c.newsletter ? h('span', { class: 'badge', title: 'Versendet Newsletter' }, 'Newsletter') : null, kindBadge(c)),
-          h('div', { class: 'small muted' }, c.domains.slice(0, 3).join(', ') + (c.domains.length > 3 ? ` +${c.domains.length - 3}` : ''))),
+          h('div', { class: 'small muted' }, c.domains.slice(0, 3).join(', ') + (c.domains.length > 3 ? ` +${c.domains.length - 3}` : '')),
+          c.account_ids.length && !currentAccount() && multiAccount() ? h('div', { class: 'row acct-row' }, c.account_ids.map((id) => accountTag(id))) : null),
         h('td', { class: 'num' }, c.kind === 'broker' ? h('span', { class: 'muted', title: 'Datensammler schreiben dir meist nicht' }, '–') : c.mail_count),
         h('td', { class: 'small' }, fmtDate(c.last_seen)),
         h('td', {}, contactCell(c)),
-        h('td', {}, c.last_phase ? h('div', { class: 'row' }, phaseBadge(c.last_phase, !c.open_case_id), watchBadge(c)) : c.status === 'ignoriert' ? h('span', { class: 'badge' }, 'Ignoriert') : h('span', { class: 'muted' }, '–')));
+        h('td', {}, c.last_phase ? h('div', { class: 'row' }, phaseBadge(c.last_phase, !c.open_case_id), watchBadge(c),
+          c.open_cases > 1 ? h('span', { class: 'badge', title: 'Getrennte Vorgänge je Postfach' }, `${c.open_cases} Vorgänge`) : null)
+          : c.status === 'ignoriert' ? h('span', { class: 'badge' }, 'Ignoriert') : h('span', { class: 'muted' }, '–')));
     }) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, companies.length ? 'Keine Treffer für diesen Filter.' : 'Noch keine Unternehmen – scanne zuerst ein Postfach.'))]));
     drawSelbar();
   };
@@ -558,7 +636,12 @@ async function viewCompanies() {
   filter.addEventListener('change', () => { ui.companyFilter = filter.value; draw(); });
 
   container.append(
-    pageHead('Unternehmen', `${companies.filter((c) => c.status === 'aktiv' && c.kind !== 'broker').length} Unternehmen haben dir geschrieben – sie kennen also mindestens deine E-Mail-Adresse.`,
+    pageHead(['Unternehmen ', scopeChip()], (() => {
+      const n = companies.filter((c) => c.status === 'aktiv' && c.kind !== 'broker').length;
+      const a = accountById(currentAccount());
+      return a ? `${n} Unternehmen haben an ${a.email} geschrieben – sie kennen also mindestens diese Adresse.`
+        : `${n} Unternehmen haben dir geschrieben – sie kennen also mindestens eine deiner Adressen.`;
+    })(),
       h('a', { class: 'btn', href: '#/brokers' }, '🗂 Datensammler')),
     h('div', { class: 'toolbar' }, search, filter,
       h('span', { class: 'muted small' }, 'Tipp: Wähle Unternehmen aus, deren Dienste du nicht mehr nutzt.')),
@@ -578,21 +661,27 @@ async function setStatus(sel, status) {
 }
 
 async function requestAccess(sel) {
-  const already = sel.filter((c) => c.open_case_id);
-  const todo = sel.filter((c) => !c.open_case_id);
+  const acc = accountById(currentAccount());
+  // Im einzelnen Postfach ist „läuft bereits“ eindeutig; in „Alle Postfächer“ entscheidet der Server je Postfach
+  const already = acc ? sel.filter((c) => c.open_case_id) : [];
+  const todo = acc ? sel.filter((c) => !c.open_case_id) : sel;
   const noContact = todo.filter((c) => !c.contact_email);
   if (!todo.length) return toast('Für alle ausgewählten Unternehmen läuft bereits ein Vorgang');
+  const perMailbox = !acc && multiAccount() ? todo.reduce((s, c) => s + Math.max(1, c.account_ids.length), 0) : todo.length;
   const ok = await confirmDialog('Auskunft nach Art. 15 DSGVO anfordern', h('div', {},
-    h('p', {}, `Für ${todo.length} Unternehmen wird ein Auskunftsersuchen als `, h('b', {}, 'Entwurf'), ' angelegt. Du prüfst jeden Entwurf, bevor etwas versendet wird.'),
+    acc
+      ? h('p', {}, `Für ${todo.length} Unternehmen wird ein Auskunftsersuchen als `, h('b', {}, 'Entwurf'), ' angelegt – gesendet von ', h('b', { class: 'mono' }, acc.email), '. Du prüfst jeden Entwurf, bevor etwas versendet wird.')
+      : h('p', {}, `Für ${todo.length} Unternehmen werden bis zu ${perMailbox} Auskunftsersuchen als `, h('b', {}, 'Entwurf'),
+        ' angelegt: ', h('b', {}, 'je Postfach eine eigene Anfrage'), ', die nur die Adresse dieses Postfachs nennt. Du prüfst jeden Entwurf vor dem Versand.'),
     already.length ? h('p', { class: 'small muted' }, `${already.length} Unternehmen mit laufendem Vorgang werden übersprungen.`) : null,
     noContact.length ? h('div', { class: 'notice warn small' }, `Bei ${noContact.length} Unternehmen fehlt noch die Datenschutz-Adresse (${noContact.slice(0, 5).map((c) => c.name).join(', ')}${noContact.length > 5 ? ' …' : ''}). Du kannst sie im Entwurf ergänzen oder vorher „Kontakte suchen“.`) : null,
     !app.profileComplete ? h('div', { class: 'notice bad small' }, 'Dein Name fehlt noch im Profil – bitte vor dem Versand ergänzen.') : null),
   'Entwürfe anlegen');
   if (!ok) return;
-  const r = await api('POST', '/cases', { companyIds: todo.map((c) => c.id) });
+  const r = await api('POST', '/cases', { companyIds: todo.map((c) => c.id), accountId: currentAccount() });
   ui.selection.clear();
   ui.caseFilter = 'entwuerfe';
-  toast(`${r.created.length} Entwürfe angelegt`, 'ok');
+  toast(`${r.created.length} Entwürfe angelegt${r.skipped.length ? ` · ${r.skipped.length} übersprungen (Vorgang läuft bereits)` : ''}`, 'ok');
   location.hash = '#/cases';
 }
 
@@ -626,7 +715,12 @@ async function companyDialog(id) {
   const candBox = h('div');
   let chosenSource = c.contact_source;
   let chosenUrl = c.contact_url;
-  const openCase = c.cases.find((k) => !k.closed_at);
+  // Nur das gewählte Postfach zeigen – andere Postfächer sind eigene Identitäten
+  const acc = currentAccount();
+  const openCase = c.cases.find((k) => !k.closed_at && (!acc || k.account_id === acc));
+  const senders = acc ? c.senders.filter((s) => s.account_id === acc) : c.senders;
+  c.violations = acc ? c.violations.filter((v) => v.account_id === acc) : c.violations;
+  const otherMailboxes = acc ? [...new Set(c.senders.filter((s) => s.account_id !== acc).map((s) => s.account_email))] : [];
 
   const cand = (x) => h('div', { class: 'cand' },
     h('div', {}, h('div', { class: 'mono' }, x.email), h('div', { class: 'src' }, x.label)),
@@ -648,11 +742,12 @@ async function companyDialog(id) {
     h('b', {}, `⚠ ${c.violations.length} Mail(s) trotz bestätigter Löschung`),
     h('ul', { class: 'violations' }, c.violations.slice(0, 6).map((v) => h('li', {}, `${fmtDate(v.date)} · ${v.subject || '(ohne Betreff)'} `, h('span', { class: 'muted' }, v.from_addr))))) : null;
 
-  const sendersSection = c.senders.length ? [
-    h('h3', {}, 'Absender in deinen Postfächern'),
+  const sendersSection = senders.length ? [
+    h('h3', {}, acc ? `Absender in ${accountById(acc)?.email || 'diesem Postfach'}` : 'Absender in deinen Postfächern'),
+    otherMailboxes.length ? h('p', { class: 'small muted' }, `Schreibt auch an ${otherMailboxes.join(', ')} – dort ist es eine eigene Identität mit eigener Anfrage. Zum Wechseln links oben das Postfach wählen.`) : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'small' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Absender'), h('th', {}, 'Postfach'), h('th', { class: 'num' }, 'Mails'), h('th', {}, 'Zeitraum'), h('th', {}, 'Letzter Betreff'))),
-      h('tbody', {}, c.senders.map((s) => h('tr', {},
+      h('tbody', {}, senders.map((s) => h('tr', {},
         h('td', {}, h('div', {}, s.display_name || ''), h('div', { class: 'mono muted' }, s.address)),
         h('td', { class: 'mono' }, s.account_email), h('td', { class: 'num' }, s.count),
         h('td', {}, `${fmtDate(s.first_seen)} – ${fmtDate(s.last_seen)}`), h('td', {}, s.last_subject || ''))))))]
@@ -704,8 +799,10 @@ async function companyDialog(id) {
         ? { label: 'Vorgang öffnen', onClick: (close) => { close(); location.hash = `#/cases/${openCase.id}`; } }
         : { label: 'Auskunft anfordern', onClick: async (close) => {
           await save(); close();
-          const r = await api('POST', '/cases', { companyIds: [id] });
-          if (r.created[0]) location.hash = `#/cases/${r.created[0]}`; else toast(r.skipped[0]?.reason || 'Nicht möglich', 'bad');
+          const r = await api('POST', '/cases', { companyIds: [id], accountId: acc });
+          if (r.created.length === 1) location.hash = `#/cases/${r.created[0]}`;
+          else if (r.created.length > 1) { ui.caseFilter = 'entwuerfe'; toast(`${r.created.length} Entwürfe angelegt – je Postfach einer`, 'ok'); location.hash = '#/cases'; }
+          else toast(r.skipped[0]?.reason || 'Nicht möglich', 'bad');
         } },
       { label: 'Speichern', primary: true, onClick: async (close) => { await save(); toast('Gespeichert', 'ok'); close(); rerender(); } },
     ],
@@ -724,8 +821,12 @@ async function companyDialog(id) {
 ui.brokerSelection = new Set();
 
 async function viewBrokers() {
-  const [{ categories, brokers }, { profile }] = await Promise.all([api('GET', '/brokers'), api('GET', '/profile')]);
+  const [{ categories, brokers }, { profile }] = await Promise.all([api('GET', `/brokers${acctQ()}`), api('GET', '/profile')]);
   const sel = ui.brokerSelection;
+  // Datensammler haben dir nie geschrieben: Das sendende Postfach (die Identität) muss gewählt sein
+  const acc = accountById(currentAccount());
+  const needsAccount = !acc && multiAccount();
+  if (needsAccount) sel.clear();
   for (const key of [...sel]) if (!brokers.some((b) => b.key === key && !(b.caseId && !b.closed_at))) sel.delete(key);
   const missing = [!profile.name && 'Name', !profile.birthdate && 'Geburtsdatum', !(profile.street && profile.city) && 'Anschrift'].filter(Boolean);
   const selbar = h('div');
@@ -742,18 +843,20 @@ async function viewBrokers() {
   const tile = (b) => {
     const running = b.caseId && !b.closed_at;
     const selected = sel.has(b.key);
+    const selectable = !running && !needsAccount;
     const toggle = () => {
       if (running) { location.hash = `#/cases/${b.caseId}`; return; }
+      if (!selectable) return toast('Bitte links oben zuerst ein Postfach wählen');
       selected ? sel.delete(b.key) : sel.add(b.key);
       rerender();
     };
     return h('div', {
-      class: `broker-tile ${selected ? 'selected' : ''} ${running ? 'running' : ''}`, role: 'button', tabindex: 0,
-      'aria-pressed': running ? null : String(selected), onClick: toggle,
+      class: `broker-tile ${selected ? 'selected' : ''} ${running ? 'running' : ''} ${needsAccount && !running ? 'locked' : ''}`, role: 'button', tabindex: 0,
+      'aria-pressed': selectable ? String(selected) : null, onClick: toggle,
       onKeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } },
     },
     h('div', { class: 'broker-top' },
-      running ? null : h('span', { class: `tick ${selected ? 'on' : ''}`, 'aria-hidden': 'true' }, selected ? '✓' : ''),
+      selectable ? h('span', { class: `tick ${selected ? 'on' : ''}`, 'aria-hidden': 'true' }, selected ? '✓' : '') : null,
       h('b', { class: 'grow' }, b.name)),
     h('p', { class: 'small muted' }, b.note),
     h('div', { class: 'small mono muted' }, b.domains.join(' · ')),
@@ -764,7 +867,12 @@ async function viewBrokers() {
   };
 
   const node = h('div', {},
-    pageHead('Datensammler', 'Unternehmen, die Daten über dich haben können – auch wenn sie dir nie eine Mail geschrieben haben.'),
+    pageHead(['Datensammler ', scopeChip()], 'Unternehmen, die Daten über dich haben können – auch wenn sie dir nie eine Mail geschrieben haben.'),
+    needsAccount ? h('div', { class: 'notice info' },
+      h('b', {}, 'Von welchem Postfach soll angefragt werden? '),
+      'Die Anfrage geht von diesem Postfach aus und nennt nur dessen Adresse. ',
+      h('div', { class: 'row', style: { marginTop: '8px' } }, app.accounts.map((a) => h('button', { class: 'small', onClick: () => selectAccount(a.id) }, `📬 ${a.email}`)))) : null,
+    acc && multiAccount() ? h('p', { class: 'small muted' }, 'Anfragen werden von ', h('b', { class: 'mono' }, acc.email), ' gesendet. Der Status gilt für dieses Postfach.') : null,
     missing.length ? h('div', { class: 'notice warn' },
       h('b', {}, 'Profil ergänzen: '), `Datensammler identifizieren dich über Name, Geburtsdatum und Anschrift. Es fehlt: ${missing.join(', ')}. `,
       h('a', { href: '#/settings' }, 'Zum Profil →'),
@@ -790,9 +898,10 @@ async function lookupBrokers(keys) {
 async function requestBrokers(keys) {
   const ok = await confirmDialog('Auskunft bei Datensammlern anfordern', h('div', {},
     h('p', {}, `Für ${keys.length} Datensammler wird ein Auskunftsersuchen als `, h('b', {}, 'Entwurf'), ' angelegt – mit Geburtsdatum und Anschrift(en) zur Identifikation. Du prüfst jeden Entwurf vor dem Versand.'),
+    multiAccount() ? h('p', {}, 'Gesendet von: ', h('b', { class: 'mono' }, accountById(currentAccount())?.email || '')) : null,
     h('p', { class: 'small muted' }, 'Fehlt eine Kontaktadresse, kannst du sie im Entwurf ergänzen oder vorher „Kontakte suchen“.')), 'Entwürfe anlegen');
   if (!ok) return;
-  const r = await api('POST', '/brokers/request', { keys });
+  const r = await api('POST', '/brokers/request', { keys, accountId: currentAccount() });
   ui.brokerSelection.clear();
   ui.caseFilter = 'entwuerfe';
   toast(`${r.created.length} Entwürfe angelegt${r.skipped.length ? `, ${r.skipped.length} übersprungen` : ''}`, 'ok');
@@ -810,7 +919,7 @@ const CASE_FILTERS = {
 };
 
 async function viewCases() {
-  const cases = await api('GET', '/cases');
+  const cases = await api('GET', `/cases${acctQ()}`);
   const counts = Object.fromEntries(Object.entries(CASE_FILTERS).map(([k, [, fn]]) => [k, cases.filter(fn).length]));
   if (!counts[ui.caseFilter] && ui.caseFilter !== 'alle') {
     ui.caseFilter = ['handlung', 'entwuerfe', 'laufend', 'abgeschlossen'].find((k) => counts[k]) || 'alle';
@@ -829,7 +938,7 @@ async function viewCases() {
   };
 
   return h('div', {},
-    pageHead('Anfragen', 'Stufe 1: Auskunft (Art. 15) · Stufe 2: Löschung (Art. 17) · Frist jeweils 1 Monat',
+    pageHead(['Anfragen ', scopeChip()], 'Stufe 1: Auskunft (Art. 15) · Stufe 2: Löschung (Art. 17) · Frist jeweils 1 Monat',
       h('button', { onClick: () => syncReplies(rerender) }, '↻ Auf Antworten prüfen'),
       h('button', { onClick: downloadCsv }, 'CSV-Export'),
       h('button', { onClick: () => openReport() }, 'Nachweis (PDF)')),
@@ -845,7 +954,8 @@ async function viewCases() {
           isDrafts ? h('input', { type: 'checkbox', checked: ui.caseSelection.has(k.id), 'aria-label': `${k.company_name} auswählen`, onClick: (e) => {
             e.stopPropagation(); e.target.checked ? ui.caseSelection.add(k.id) : ui.caseSelection.delete(k.id); rerender();
           } }) : ''),
-        h('td', {}, h('b', {}, k.company_name), h('div', { class: 'small muted' }, k.account_email || '')),
+        h('td', {}, h('b', {}, k.company_name), multiAccount() && !currentAccount()
+          ? h('div', {}, accountTag(k.account_email)) : h('div', { class: 'small muted' }, k.account_email || '')),
         h('td', {}, phaseBadge(k.phase, k.closed_at), phaseTrack(k.phase, k.closed_at)),
         h('td', { class: 'mono small' }, k.contact_email || h('span', { class: 'badge bad' }, 'fehlt')),
         h('td', {}, deadlineBadge(k)),

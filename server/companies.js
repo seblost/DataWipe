@@ -78,7 +78,21 @@ export function upsertSenders(store, accountId, aggregates, ownAddresses) {
   return added;
 }
 
-export function listCompanies(store) {
+/** Postfach-ID aus Anfrageparametern; null = alle Postfächer. */
+export function accountFilter(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Unternehmen mit Kennzahlen. Mit accountId nur Unternehmen, die diesem Postfach geschrieben haben
+ * (oder für die dort ein Vorgang läuft, z. B. Datensammler) – Zahlen und Status dann nur für dieses Postfach.
+ */
+export function listCompanies(store, accountId = null) {
+  const acc = accountFilter(accountId);
+  const sOn = acc ? `AND s.account_id = ${acc}` : '';
+  const s2 = acc ? `AND s2.account_id = ${acc}` : '';
+  const k = acc ? `AND k.account_id = ${acc}` : '';
   const rows = store.all(`
     SELECT c.*,
       COALESCE(SUM(s.count), 0) AS mail_count,
@@ -87,18 +101,21 @@ export function listCompanies(store) {
       MAX(s.last_seen) AS last_seen,
       MAX(s.newsletter) AS newsletter,
       GROUP_CONCAT(DISTINCT s.account_id) AS account_ids,
-      (SELECT s2.display_name FROM senders s2 WHERE s2.company_id = c.id AND s2.display_name IS NOT NULL
+      (SELECT s2.display_name FROM senders s2 WHERE s2.company_id = c.id AND s2.display_name IS NOT NULL ${s2}
          ORDER BY s2.count DESC LIMIT 1) AS top_display_name,
-      (SELECT id FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ORDER BY k.id DESC LIMIT 1) AS open_case_id,
-      (SELECT phase FROM cases k WHERE k.company_id = c.id ORDER BY k.id DESC LIMIT 1) AS last_phase,
-      EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id AND k.erased_at IS NOT NULL) AS watched,
-      (SELECT COUNT(*) FROM violations v WHERE v.company_id = c.id AND v.status = 'neu') AS violations
+      (SELECT id FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ${k} ORDER BY k.id DESC LIMIT 1) AS open_case_id,
+      (SELECT phase FROM cases k WHERE k.company_id = c.id ${k} ORDER BY k.id DESC LIMIT 1) AS last_phase,
+      (SELECT COUNT(*) FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ${k}) AS open_cases,
+      EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id AND k.erased_at IS NOT NULL ${k}) AS watched,
+      (SELECT COUNT(*) FROM violations v JOIN cases k ON k.id = v.case_id
+         WHERE v.company_id = c.id AND v.status = 'neu' ${k}) AS violations
     FROM companies c
-    LEFT JOIN senders s ON s.company_id = c.id
+    LEFT JOIN senders s ON s.company_id = c.id ${sOn}
     WHERE c.status != 'alias'
     GROUP BY c.id
+    ${acc ? `HAVING sender_count > 0 OR EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id ${k})` : ''}
     ORDER BY mail_count DESC, c.name COLLATE NOCASE`);
-  return rows.map(parseCompany);
+  return rows.map((r) => ({ ...parseCompany(r), account_ids: r.account_ids ? String(r.account_ids).split(',').map(Number) : [] }));
 }
 
 export function companyDetail(store, id) {

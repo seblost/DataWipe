@@ -39,22 +39,42 @@ function seed(store) {
   const agg = new Map(senders.map(([address, name, count, first, last, newsletter, subject]) => [address, {
     address, name, count, first: days(first), last: days(last), newsletter, subject,
   }]));
-  upsertSenders(store, accountId, agg, new Set(['erika.demo@gmx.de']));
+  upsertSenders(store, accountId, agg, new Set(['erika.demo@gmx.de', 'erika.shop@web.de']));
+
+  // Zweites Postfach (eigene Identität) – Zalando und Spotify schreiben an beide Adressen
+  const acc2 = Number(store.run(
+    `INSERT INTO accounts(label, email, username, password, imap_host, imap_port, imap_secure, smtp_host, smtp_port, smtp_secure, sent_folder)
+     VALUES('Shopping WEB.DE', 'erika.shop@web.de', 'erika.shop@web.de', 'demo', 'imap.web.de', 993, 1, 'smtp.web.de', 587, 0, 'Gesendet')`,
+  ).lastInsertRowid);
+  const senders2 = [
+    ['info@zalando.de', 'Zalando', 48, 900, 5, true, 'Dein Warenkorb wartet'],
+    ['no-reply@spotify.com', 'Spotify', 12, 600, 40, true, 'Neue Releases'],
+    ['news@kino-beispiel.de', 'Kino Beispiel', 22, 500, 8, true, 'Diese Woche im Kino'],
+    ['service@pizza-beispiel.de', 'Pizza Beispiel', 17, 400, 12, true, 'Dein Gutschein'],
+  ];
+  upsertSenders(store, acc2, new Map(senders2.map(([address, name, count, first, last, newsletter, subject]) => [address, {
+    address, name, count, first: days(first), last: days(last), newsletter, subject,
+  }])), new Set(['erika.demo@gmx.de', 'erika.shop@web.de']));
   store.run("UPDATE companies SET contact_email = 'datenschutz@fitness-studio-beispiel.de', contact_source = 'web' WHERE key = 'domain:fitness-studio-beispiel.de'");
   store.run("UPDATE companies SET contact_email = 'datenschutz@moebelhaus-beispiel.de', contact_source = 'web' WHERE key = 'domain:moebelhaus-beispiel.de'");
 
   // Beispielvorgänge in verschiedenen Phasen
   const cid = (key) => store.get('SELECT id FROM companies WHERE key = ?', key).id;
-  const { created } = createAccessDrafts(store, [cid('domain:fitness-studio-beispiel.de'), cid('known:spotify'), cid('domain:moebelhaus-beispiel.de')]);
-  const markSent = (caseId, daysAgo, phase) => {
+  const { created } = createAccessDrafts(store,
+    [cid('domain:fitness-studio-beispiel.de'), cid('known:spotify'), cid('domain:moebelhaus-beispiel.de')], { accountId });
+  const markSent = (caseId, daysAgo, phase, from = 'erika.demo@gmx.de') => {
     const date = days(daysAgo);
-    store.run("UPDATE messages SET status = 'sent', date = ?, from_addr = 'erika.demo@gmx.de', message_id = ? WHERE case_id = ?",
-      date, `<demo-seed-${caseId}@datawipe.local>`, caseId);
+    store.run("UPDATE messages SET status = 'sent', date = ?, from_addr = ?, message_id = ? WHERE case_id = ?",
+      date, from, `<demo-seed-${caseId}@datawipe.local>`, caseId);
     store.run('UPDATE cases SET phase = ?, due_at = ? WHERE id = ?', phase, addMonthsDeadline(date, 1), caseId);
   };
   markSent(created[0], 40, 'access_sent'); // überfällig
   markSent(created[1], 12, 'access_sent'); // läuft
   markSent(created[2], 20, 'access_sent');
+  // Im zweiten Postfach: eigener Vorgang, getrennt vom ersten
+  store.run("UPDATE companies SET contact_email = 'datenschutz@kino-beispiel.de', contact_source = 'web' WHERE key = 'domain:kino-beispiel.de'");
+  const { created: [kinoCase] } = createAccessDrafts(store, [cid('domain:kino-beispiel.de')], { accountId: acc2 });
+  markSent(kinoCase, 3, 'access_sent', 'erika.shop@web.de');
   store.run(
     `INSERT INTO messages(case_id, direction, kind, from_addr, subject, body, date, status, attachments, source_key)
      VALUES(?, 'in', 'reply', 'datenschutz@moebelhaus-beispiel.de', 'AW: Auskunftsersuchen nach Art. 15 DSGVO', ?, ?, 'received', '["Datenauskunft.pdf"]', 'demo-seed-reply')`,
@@ -64,7 +84,7 @@ function seed(store) {
   // Abgeschlossene Löschung, nach der das Unternehmen trotzdem weiter Newsletter schickt (Wächter)
   const fitId = cid('domain:app-beispiel.io');
   store.run("UPDATE companies SET contact_email = 'privacy@app-beispiel.io', contact_source = 'antwort' WHERE id = ?", fitId);
-  const { created: [doneCase] } = createAccessDrafts(store, [fitId]);
+  const { created: [doneCase] } = createAccessDrafts(store, [fitId], { accountId });
   store.run("UPDATE messages SET status = 'sent', date = ?, from_addr = 'erika.demo@gmx.de', message_id = '<demo-seed-a@datawipe.local>' WHERE case_id = ?", days(90), doneCase);
   store.run(
     `INSERT INTO messages(case_id, direction, kind, from_addr, to_addr, subject, body, date, status, message_id)

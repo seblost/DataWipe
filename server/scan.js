@@ -34,7 +34,7 @@ export async function scanAccount(store, account, ctx) {
           a.newsletter ||= m.newsletter;
           aggregates.set(m.address, a);
           const v = violationTarget(watch, {
-            from: m.address, date: m.date, subject: m.subject, inReplyTo: m.inReplyTo, newsletter: m.newsletter,
+            accountId: account.id, from: m.address, date: m.date, subject: m.subject, inReplyTo: m.inReplyTo, newsletter: m.newsletter,
           });
           if (v) suspicious.push({ v, m, sourceKey: sourceKeyFor(account.id, f.path, m) });
         });

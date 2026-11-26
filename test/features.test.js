@@ -80,15 +80,15 @@ test('Wächter: erkennt Newsletter nach Löschung, ignoriert Karenzzeit und Antw
   const day = (n) => new Date(Date.now() - n * 864e5).toISOString();
 
   // innerhalb der Karenzzeit (7 Tage nach Löschung = vor 23 Tagen)
-  assert.equal(violationTarget(watch, { from: 'news@mail.shop-beispiel.de', date: day(26), subject: 'Sale', newsletter: true }), null);
+  assert.equal(violationTarget(watch, { accountId, from: 'news@mail.shop-beispiel.de', date: day(26), subject: 'Sale', newsletter: true }), null);
   // Antwort auf unsere Anfrage zählt nicht
-  assert.equal(violationTarget(watch, { from: 'privacy@shop-beispiel.de', date: day(2), subject: 'Ihre Daten', inReplyTo: '<erasure@x>' }), null);
+  assert.equal(violationTarget(watch, { accountId, from: 'privacy@shop-beispiel.de', date: day(2), subject: 'Ihre Daten', inReplyTo: '<erasure@x>' }), null);
   // Korrespondenz zur Anfrage ohne Newsletter-Header zählt nicht
-  assert.equal(violationTarget(watch, { from: 'privacy@shop-beispiel.de', date: day(2), subject: 'AW: Löschung' }), null);
+  assert.equal(violationTarget(watch, { accountId, from: 'privacy@shop-beispiel.de', date: day(2), subject: 'AW: Löschung' }), null);
   // andere Firma zählt nicht
-  assert.equal(violationTarget(watch, { from: 'news@andere.de', date: day(2), subject: 'Sale', newsletter: true }), null);
+  assert.equal(violationTarget(watch, { accountId, from: 'news@andere.de', date: day(2), subject: 'Sale', newsletter: true }), null);
   // Newsletter nach Karenzzeit = Verstoß
-  const t = violationTarget(watch, { from: 'news@mail.shop-beispiel.de', date: day(2), subject: 'Neue Angebote', newsletter: true });
+  const t = violationTarget(watch, { accountId, from: 'news@mail.shop-beispiel.de', date: day(2), subject: 'Neue Angebote', newsletter: true });
   assert.equal(t.caseId, caseId);
   assert.ok(recordViolation(store, t, { accountId, from: 'news@mail.shop-beispiel.de', subject: 'Neue Angebote', date: day(2), newsletter: true, sourceKey: 'mid:<n1@x>' }));
   // doppelte Erkennung (Scan + Abgleich) wird nur einmal gezählt
@@ -104,7 +104,7 @@ test('Wächter: erkennt Newsletter nach Löschung, ignoriert Karenzzeit und Antw
 test('Wächter: Widerspruch öffnet Vorgang mit Nachfrist, Beschwerde enthält Belege', async () => {
   const { store, companyId, accountId } = setup();
   const caseId = confirmedCase(store, companyId, 30);
-  const t = violationTarget(loadWatch(store), { from: 'news@shop-beispiel.de', date: new Date().toISOString(), subject: 'Wir vermissen dich', newsletter: true });
+  const t = violationTarget(loadWatch(store), { accountId, from: 'news@shop-beispiel.de', date: new Date().toISOString(), subject: 'Wir vermissen dich', newsletter: true });
   recordViolation(store, t, { accountId, from: 'news@shop-beispiel.de', subject: 'Wir vermissen dich', date: new Date().toISOString(), newsletter: true, sourceKey: 'k1' });
 
   const c = caseAction(store, caseId, 'complaint');
@@ -135,15 +135,17 @@ test('Wächter: Widerspruch öffnet Vorgang mit Nachfrist, Beschwerde enthält B
 
 // ---------------------------------------------------------------- 1: Datensammler
 test('Datensammler: werden angelegt, mit erweiterter Identifikation angeschrieben', () => {
-  const { store } = setup();
+  const { store, accountId } = setup();
   const before = listBrokers(store);
+  // Ohne gewähltes Postfach keine Anfrage an Datensammler (sie haben dir nie geschrieben)
+  assert.match(createAccessDrafts(store, ensureBrokers(store, ['crif'])).skipped[0].reason, /Postfach/);
   assert.ok(before.length >= 6);
   assert.ok(before.every((b) => b.companyId === null));
   const ids = ensureBrokers(store, ['schufa', 'azdirect', 'gibtsnicht']);
   assert.equal(ids.length, 2);
   assert.deepEqual(ensureBrokers(store, ['schufa']), [ids[0]]); // idempotent
 
-  const { created } = createAccessDrafts(store, ids);
+  const { created } = createAccessDrafts(store, ids, { accountId });
   const schufa = caseDetail(store, created[0]);
   assert.equal(schufa.company.kind, 'broker');
   assert.equal(schufa.language, 'de');

@@ -10,18 +10,20 @@ const KIND = { access: 'Auskunft (Art. 15)', erasure: 'Löschung (Art. 17)', rem
 const STATUS = { draft: 'Entwurf', queued: 'In Warteschlange', sent: 'Gesendet', failed: 'Fehlgeschlagen', bounced: 'Unzustellbar', received: 'Empfangen' };
 
 /** CSV (Semikolon, UTF-8 mit BOM – öffnet direkt in Excel) aller Vorgänge mit Nachrichten. */
-export function exportCsv(store) {
+export function exportCsv(store, accountId = null) {
   const rows = store.all(`
-    SELECT c.name AS company, c.domains, k.id AS case_id, k.phase, k.due_at, k.closed_at, k.close_reason,
+    SELECT c.name AS company, c.domains, k.id AS case_id, k.phase, k.due_at, k.closed_at, k.close_reason, a.email AS account_email,
       m.direction, m.kind, m.status, m.date, m.from_addr, m.to_addr, m.subject, m.manual
     FROM cases k JOIN companies c ON c.id = k.company_id
+    LEFT JOIN accounts a ON a.id = k.account_id
     LEFT JOIN messages m ON m.case_id = k.id
-    ORDER BY c.name COLLATE NOCASE, k.id, COALESCE(m.date, m.created_at)`);
-  const header = ['Unternehmen', 'Domains', 'Vorgang', 'Status', 'Frist', 'Abgeschlossen', 'Richtung', 'Art', 'Nachrichtenstatus', 'Datum', 'Von', 'An', 'Betreff', 'Manuell'];
+    ${accountId ? 'WHERE k.account_id = ?' : ''}
+    ORDER BY c.name COLLATE NOCASE, k.id, COALESCE(m.date, m.created_at)`, ...(accountId ? [accountId] : []));
+  const header = ['Unternehmen', 'Domains', 'Postfach', 'Vorgang', 'Status', 'Frist', 'Abgeschlossen', 'Richtung', 'Art', 'Nachrichtenstatus', 'Datum', 'Von', 'An', 'Betreff', 'Manuell'];
   const lines = [header.join(';')];
   for (const r of rows) {
     lines.push([
-      r.company, JSON.parse(r.domains || '[]').join(', '), r.case_id, PHASES[r.phase] || r.phase,
+      r.company, JSON.parse(r.domains || '[]').join(', '), r.account_email || '', r.case_id, PHASES[r.phase] || r.phase,
       formatDate(r.due_at), r.closed_at ? `${formatDate(r.closed_at)} (${r.close_reason || ''})` : '',
       r.direction === 'in' ? 'Eingang' : r.direction === 'out' ? 'Ausgang' : '', KIND[r.kind] || r.kind || '',
       STATUS[r.status] || r.status || '', r.date ? new Date(r.date).toLocaleString('de-DE') : '',
@@ -34,17 +36,22 @@ export function exportCsv(store) {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** Druckbarer Nachweis (im Browser „Als PDF drucken“). */
-export function exportReport(store, caseIds = null) {
+export function exportReport(store, caseIds = null, accountId = null) {
+  const where = [];
+  const params = [];
+  if (caseIds) { where.push(`k.id IN (${caseIds.map(() => '?').join(',')})`); params.push(...caseIds); }
+  if (accountId) { where.push('k.account_id = ?'); params.push(accountId); }
   const cases = store.all(`
-    SELECT k.*, c.name AS company_name, c.domains, c.contact_email FROM cases k JOIN companies c ON c.id = k.company_id
-    ${caseIds ? `WHERE k.id IN (${caseIds.map(() => '?').join(',')})` : ''}
-    ORDER BY c.name COLLATE NOCASE`, ...(caseIds || []));
+    SELECT k.*, c.name AS company_name, c.domains, c.contact_email, a.email AS account_email
+    FROM cases k JOIN companies c ON c.id = k.company_id LEFT JOIN accounts a ON a.id = k.account_id
+    ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+    ORDER BY c.name COLLATE NOCASE`, ...params);
   const profile = store.profile();
   const sections = cases.map((k) => {
     const msgs = store.all("SELECT * FROM messages WHERE case_id = ? AND status != 'draft' ORDER BY COALESCE(date, created_at)", k.id);
     return `<section>
       <h2>${esc(k.company_name)}</h2>
-      <p class="meta">Domains: ${esc(JSON.parse(k.domains || '[]').join(', '))} · Kontakt: ${esc(k.contact_email || '–')}<br>
+      <p class="meta">Domains: ${esc(JSON.parse(k.domains || '[]').join(', '))} · Kontakt: ${esc(k.contact_email || '–')} · Postfach: ${esc(k.account_email || '–')}<br>
       Status: <b>${esc(PHASES[k.phase])}</b>${k.due_at ? ` · Frist: ${esc(formatDate(k.due_at))}` : ''}${k.closed_at ? ` · Abgeschlossen: ${esc(formatDate(k.closed_at))}` : ''}</p>
       ${msgs.map((m) => `<article>
         <h3>${esc(m.direction === 'in' ? 'Eingang' : 'Ausgang')} · ${esc(KIND[m.kind] || m.kind)} · ${esc(m.date ? new Date(m.date).toLocaleString('de-DE') : '')}${m.manual ? ' · manuell (Webformular/Post)' : ''}</h3>

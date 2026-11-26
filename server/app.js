@@ -6,7 +6,7 @@ import { withImap, listFolders, findSentFolder } from './mail/imap.js';
 import { verifySmtp } from './mail/smtp.js';
 import { startJob, getJob, runningJobs, friendlyError } from './jobs.js';
 import { scanAccount } from './scan.js';
-import { listCompanies, companyDetail, mergeCompanies, setCompanyContact } from './companies.js';
+import { listCompanies, companyDetail, mergeCompanies, setCompanyContact, accountFilter } from './companies.js';
 import { listBrokers, ensureBrokers, BROKER_CATEGORIES } from './brokers.js';
 import { cleanRoot, fileMessages, fileDemo, SUBFOLDERS } from './filing.js';
 import { heuristicCandidates, webLookup } from './contacts.js';
@@ -82,12 +82,21 @@ export function createApp(store, { token, port }) {
   });
 
   // ---------- Übersicht ----------
+  // Postfach-Auswahl der Oberfläche (?account=<id>); fehlt oder unbekannt → alle Postfächer
+  const selectedAccount = (req) => {
+    const acc = accountFilter(req.query.account ?? req.body?.accountId);
+    return acc && store.get('SELECT 1 FROM accounts WHERE id = ?', acc) ? acc : null;
+  };
+
   api.get('/state', (req, res) => {
-    const cases = listCases(store);
+    const acc = selectedAccount(req);
+    const cases = listCases(store, acc);
+    const companies = listCompanies(store, acc);
+    const caseScope = acc ? `AND case_id IN (SELECT id FROM cases WHERE account_id = ${acc})` : '';
     const counts = {
       accounts: store.get('SELECT COUNT(*) n FROM accounts').n,
-      companies: store.get("SELECT COUNT(*) n FROM companies WHERE status = 'aktiv'").n,
-      drafts: store.get("SELECT COUNT(*) n FROM messages WHERE status IN ('draft','failed')").n,
+      companies: companies.filter((c) => c.status === 'aktiv' && c.kind !== 'broker').length,
+      drafts: store.get(`SELECT COUNT(*) n FROM messages WHERE status IN ('draft','failed') ${caseScope}`).n,
       open: cases.filter((c) => !c.closed_at).length,
       overdue: cases.filter((c) => c.overdue && !c.closed_at).length,
       unreviewed: cases.reduce((s, c) => s + c.unreviewed, 0),
@@ -95,10 +104,10 @@ export function createApp(store, { token, port }) {
       done: cases.filter((c) => c.phase === 'erasure_confirmed').length,
       violations: cases.reduce((s, c) => s + c.violations, 0),
       watched: cases.filter((c) => c.watched).length,
-      brokers: store.get("SELECT COUNT(*) n FROM companies WHERE kind = 'broker' AND id IN (SELECT company_id FROM cases)").n,
-      suggestions: store.get("SELECT COUNT(*) n FROM companies WHERE contact_suggestion IS NOT NULL AND status = 'aktiv'").n,
-      unfiled: store.get("SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NULL").n,
-      filed: store.get("SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NOT NULL AND filed_folder != ''").n,
+      brokers: cases.filter((c) => c.company_kind === 'broker').length,
+      suggestions: companies.filter((c) => c.contact_suggestion && c.status === 'aktiv').length,
+      unfiled: store.get(`SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NULL ${caseScope}`).n,
+      filed: store.get(`SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NOT NULL AND filed_folder != '' ${caseScope}`).n,
     };
     const byPhase = {};
     for (const c of cases) byPhase[c.phase] = (byPhase[c.phase] || 0) + 1;
@@ -107,6 +116,8 @@ export function createApp(store, { token, port }) {
     const attention = cases.filter((c) => c.violations || (!c.closed_at && (c.overdue || c.unreviewed || c.bounced))).slice(0, 12);
     res.json({
       counts, byPhase, upcoming, attention, phases: PHASES,
+      account: acc,
+      accounts: store.all('SELECT id, label, email FROM accounts ORDER BY id'),
       profileComplete: Boolean(store.profile().name),
       settings: store.settings(),
       dataFile: store.file,
@@ -231,7 +242,7 @@ export function createApp(store, { token, port }) {
   });
 
   // ---------- Unternehmen ----------
-  api.get('/companies', (req, res) => res.json(listCompanies(store)));
+  api.get('/companies', (req, res) => res.json(listCompanies(store, selectedAccount(req))));
   api.get('/companies/:id', (req, res) => {
     const c = companyDetail(store, Number(req.params.id));
     if (!c) throw httpError(404, 'Unternehmen nicht gefunden');
@@ -302,18 +313,21 @@ export function createApp(store, { token, port }) {
   });
 
   // ---------- Datensammler (Auskunfteien, Adresshändler) ----------
-  api.get('/brokers', (req, res) => res.json({ categories: BROKER_CATEGORIES, brokers: listBrokers(store) }));
+  api.get('/brokers', (req, res) => res.json({ categories: BROKER_CATEGORIES, brokers: listBrokers(store, selectedAccount(req)) }));
   api.post('/brokers/ensure', (req, res) => {
     res.json({ companyIds: ensureBrokers(store, (req.body.keys || []).map(String)) });
   });
   api.post('/brokers/request', (req, res) => {
+    // Datensammler haben dir nie geschrieben – das sendende Postfach muss ausdrücklich gewählt sein
+    const acc = selectedAccount(req);
+    if (!acc) throw httpError(400, 'Bitte links oben ein Postfach auswählen – von dort wird die Anfrage gesendet.');
     const companyIds = ensureBrokers(store, (req.body.keys || []).map(String));
-    res.json(createAccessDrafts(store, companyIds));
+    res.json(createAccessDrafts(store, companyIds, { accountId: acc }));
   });
 
   // ---------- Vorgänge ----------
-  api.get('/cases', (req, res) => res.json(listCases(store)));
-  api.post('/cases', (req, res) => res.json(createAccessDrafts(store, ids(req.body.companyIds))));
+  api.get('/cases', (req, res) => res.json(listCases(store, selectedAccount(req))));
+  api.post('/cases', (req, res) => res.json(createAccessDrafts(store, ids(req.body.companyIds), { accountId: selectedAccount(req) })));
   api.get('/cases/:id', (req, res) => {
     const c = caseDetail(store, Number(req.params.id));
     if (!c) throw httpError(404, 'Vorgang nicht gefunden');
@@ -412,7 +426,7 @@ export function createApp(store, { token, port }) {
 
   // ---------- Export ----------
   api.get('/export.csv', (req, res) => {
-    res.type('text/csv; charset=utf-8').set('Content-Disposition', 'attachment; filename="datawipe-export.csv"').send(exportCsv(store));
+    res.type('text/csv; charset=utf-8').set('Content-Disposition', 'attachment; filename="datawipe-export.csv"').send(exportCsv(store, selectedAccount(req)));
   });
   app.use('/api', api);
 
@@ -421,7 +435,7 @@ export function createApp(store, { token, port }) {
     if (req.query.t !== token) return res.status(401).send('Ungültiges Token – bitte aus der App heraus öffnen.');
     const list = req.query.ids ? ids(String(req.query.ids).split(',')) : null;
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
-    res.type('html').send(exportReport(store, list));
+    res.type('html').send(exportReport(store, list, selectedAccount(req)));
   });
   app.use('/api', (req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
 

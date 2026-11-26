@@ -6,10 +6,13 @@ export const BROKER_CATEGORIES = DATA.categories;
 export const BROKERS = DATA.brokers;
 
 /** Datensammler mit aktuellem Stand (angelegt? Kontakt? Vorgang?) für die Oberfläche. */
-export function listBrokers(store) {
+export function listBrokers(store, accountId = null) {
   return BROKERS.map((b) => {
     const c = store.get('SELECT * FROM companies WHERE key = ?', `broker:${b.key}`);
-    const lastCase = c ? store.get('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC LIMIT 1', c.id) : null;
+    // Status je Postfach: jedes Postfach fragt als eigene Identität an
+    const lastCase = !c ? null : accountId
+      ? store.get('SELECT * FROM cases WHERE company_id = ? AND account_id = ? ORDER BY id DESC LIMIT 1', c.id, accountId)
+      : store.get('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC LIMIT 1', c.id);
     return {
       ...b,
       companyId: c?.id ?? null,

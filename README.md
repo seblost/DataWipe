@@ -44,6 +44,18 @@ Demo-Modus wird nichts versendet. Mit `npm run demo -- --reset` setzt du die Bei
    bereitet DataWipe eine **Beschwerde nach Art. 77 DSGVO** samt Link zur zuständigen Behörde vor.
 7. **Export:** CSV (Excel) oder ein druckbarer Nachweis (Strg+P → „Als PDF speichern“) für deine Unterlagen.
 
+### Mehrere Postfächer
+
+Jedes Postfach gilt als **eigene Identität**. Links oben wählst du, welches Postfach du siehst.
+Unternehmen, Anfragen, Fristen, Wächter und Export gelten dann nur für dieses Postfach.
+
+- Schreibt ein Unternehmen an zwei deiner Adressen, bekommt es **zwei getrennte Anfragen**. Jede wird vom
+  jeweiligen Postfach gesendet und nennt nur dessen Adresse. So kann das Unternehmen deine Adressen nicht
+  miteinander verknüpfen.
+- **Alle Postfächer** ist eine Zusatzansicht mit Summen. Jede Zeile zeigt, zu welchem Postfach sie gehört.
+  Forderst du dort Auskunft an, legt DataWipe je Postfach mit Mails eine eigene Anfrage an.
+- An **Datensammler** fragst du immer aus einem gewählten Postfach an, weil sie dir nie geschrieben haben.
+
 Unternehmen, die nur ein **Webformular** akzeptieren (z. B. Google, Apple, Microsoft): Text kopieren, im
 Formular einreichen und den Entwurf als „manuell gesendet“ markieren. Die Frist wird dann trotzdem überwacht.
 
