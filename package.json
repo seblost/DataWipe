@@ -14,7 +14,7 @@
     "demo": "node --disable-warning=ExperimentalWarning server/demo.js",
     "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
   },
-  "license": "UNLICENSED",
+  "license": "MIT",
   "dependencies": {
     "express": "^5.3.0",
     "imapflow": "^2.11.0",

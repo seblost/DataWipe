@@ -11,7 +11,7 @@ des jeweiligen Unternehmens, um die Datenschutz-Adresse zu finden. Dabei werden 
 
 ## Starten
 
-Voraussetzung: [Node.js](https://nodejs.org) ab Version 22.13 (installiert ist 24).
+Voraussetzung: [Node.js](https://nodejs.org) ab Version 22.13.
 
 ```bash
 npm install
@@ -166,3 +166,8 @@ Projektstruktur:
   Kontaktsuche (`contacts.js`)
 - `public/`: Oberfläche (Vanilla JS, keine externen Abhängigkeiten)
 - `test/`: Tests (`node:test`, SMTP-Versand gegen lokalen Testserver)
+
+## Lizenz
+
+[MIT](LICENSE). Du darfst DataWipe frei nutzen, verändern und weitergeben, solange der Lizenzhinweis
+erhalten bleibt. Die Software wird ohne Gewähr bereitgestellt.
