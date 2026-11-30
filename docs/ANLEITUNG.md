@@ -1,0 +1,126 @@
+# DataWipe – Anleitung
+
+Die ausführliche Bedienungsanleitung. Den Überblick und den Schnellstart findest du in der [README](../README.md).
+
+- [Ablauf Schritt für Schritt](#ablauf-schritt-für-schritt)
+- [Mehrere Postfächer](#mehrere-postfächer)
+- [Unternehmen mit Webformular](#unternehmen-mit-webformular)
+- [Datensammler (Auskunfteien & Adresshändler)](#datensammler-auskunfteien--adresshändler)
+- [Wächter nach der Löschung](#wächter-nach-der-löschung)
+- [Postfach aufräumen](#postfach-aufräumen)
+- [Kontakte aus Antworten lernen](#kontakte-aus-antworten-lernen)
+- [Postfach-Einstellungen](#postfach-einstellungen)
+- [Demo-Modus](#demo-modus)
+
+## Ablauf Schritt für Schritt
+
+1. **Profil & Einstellungen:** Name eintragen, Anschrift optional, Bundesland für die zuständige Aufsichtsbehörde.
+2. **Postfächer:** Konto hinzufügen, „Verbindung testen“, speichern und anschließend „Postfach scannen“.
+   Der Scan liest nur Kopfzeilen (Absender, Datum, Betreff), keine Inhalte. Wiederholte Scans holen nur neue Mails.
+3. **Unternehmen:** Absender werden nach Unternehmen gruppiert, private Freemail-Adressen ausgeblendet.
+   Unternehmen auswählen, fehlende Kontakte über „Kontakte suchen“ ergänzen und dann „Auskunft anfordern“ klicken.
+4. **Anfragen → Entwürfe:** Texte prüfen (DE/EN umschaltbar), auswählen und „Prüfen & senden“. Der Versand
+   läuft über dein Postfach, die Kopie landet im Gesendet-Ordner. Ab dann läuft die Monatsfrist.
+5. **„Auf Antworten prüfen“:** Antworten und Unzustellbar-Meldungen werden automatisch zugeordnet.
+   Ist die Auskunft vollständig, markierst du sie als erhalten, dann wird **„Löschung beantragen“** freigegeben.
+   Nach Fristablauf ist das auch ohne Antwort möglich.
+6. **Frist überschritten:** „Erinnerung mit Nachfrist“ erstellen (Standard 14 Tage). Verstreicht auch diese,
+   bereitet DataWipe eine **Beschwerde nach Art. 77 DSGVO** samt Link zur zuständigen Behörde vor.
+7. **Export:** CSV (Excel) oder ein druckbarer Nachweis (Strg+P → „Als PDF speichern“) für deine Unterlagen.
+
+## Mehrere Postfächer
+
+Jedes Postfach gilt als **eigene Identität**. Links oben wählst du, welches Postfach du siehst.
+Unternehmen, Anfragen, Fristen, Wächter und Export gelten dann nur für dieses Postfach.
+
+- Schreibt ein Unternehmen an zwei deiner Adressen, bekommt es **zwei getrennte Anfragen**. Jede wird vom
+  jeweiligen Postfach gesendet und nennt nur dessen Adresse. So kann das Unternehmen deine Adressen nicht
+  miteinander verknüpfen.
+- **Alle Postfächer** ist eine Zusatzansicht mit Summen. Jede Zeile zeigt, zu welchem Postfach sie gehört.
+  Forderst du dort Auskunft an, legt DataWipe je Postfach mit Mails eine eigene Anfrage an.
+- An **Datensammler** fragst du immer aus einem gewählten Postfach an, weil sie dir nie geschrieben haben.
+
+## Unternehmen mit Webformular
+
+Manche Unternehmen akzeptieren Anfragen nur über ein **Webformular** (z. B. Google, Apple, Microsoft). Dann
+kopierst du den Text, reichst ihn im Formular ein und markierst den Entwurf als „manuell gesendet“. Die Frist
+wird trotzdem überwacht.
+
+## Datensammler (Auskunfteien & Adresshändler)
+
+SCHUFA, Creditreform Boniversum, CRIF, Experian, AZ Direct, Deutsche Post Direkt & Co. haben oft Daten über
+dich, ohne dir je geschrieben zu haben. Deshalb tauchen sie beim Postfach-Scan nicht auf. Unter
+**Datensammler** wählst du sie direkt aus. Die Kontaktadresse ermittelt die Web-Suche.
+
+- Datensammler kennen dich nicht per E-Mail. Deshalb fügt DataWipe **nur in Schreiben an sie** Geburtsdatum
+  und frühere Anschriften ein (Profil → „Nur für Datensammler“).
+- **Auskunfteien:** Korrekte Einträge darf eine Auskunftei meist behalten. Die Auskunft lohnt sich trotzdem,
+  weil du nur so falsche oder veraltete Einträge findest.
+- **Adresshändler:** Der Widerspruch gegen Werbung (Art. 21 Abs. 2) braucht keine Begründung, die Löschung ist
+  gut durchsetzbar.
+
+## Wächter nach der Löschung
+
+Markierst du eine Löschung als bestätigt, überwacht DataWipe das Unternehmen. Schreibt es dir nach einer
+Karenzzeit (Standard 7 Tage) trotzdem, zum Beispiel einen Newsletter, wird die Mail beim nächsten Scan oder
+Antwort-Abgleich als **Verstoß** mit Datum und Betreff festgehalten. Antworten auf deine Anfrage zählen nicht.
+Im Vorgang kannst du dann:
+
+- **Widerspruch senden:** Das Schreiben listet die Mails auf und setzt eine Nachfrist. Der Vorgang wird
+  wieder geöffnet.
+- **Beschwerde vorbereiten:** Der Beschwerdetext für die Aufsichtsbehörde enthält die Mails als Belege.
+- **Verstöße ignorieren:** Für erlaubte Mails, etwa eine Rechnung.
+
+## Postfach aufräumen
+
+Unter **Profil & Einstellungen → Postfach aufräumen** kannst du einstellen, dass DataWipe die zugeordneten
+Antworten bei jedem „Auf Antworten prüfen“ in eigene Ordner deines Postfachs **verschiebt** (nichts wird
+gelöscht):
+
+```
+DataWipe/
+├── Auskünfte                 Antworten auf Auskunftsersuchen
+├── Löschungen                Antworten auf Löschanträge und Widersprüche
+├── Automatische Antworten    Eingangsbestätigungen, Tickets, Abwesenheitsnotizen
+└── Unzustellbar              Rückläufer
+```
+
+- Der Name des Hauptordners ist frei wählbar. Fehlende Ordner legt DataWipe selbst an.
+- Automatische Antworten werden auf Wunsch als gelesen markiert.
+- Mit „Jetzt einsortieren“ räumst du auch Antworten auf, die schon vorher zugeordnet wurden.
+- Newsletter und andere Mails bleiben, wo sie sind. Die DataWipe-Ordner werden beim Scan nicht als
+  Absenderquelle gezählt.
+
+## Kontakte aus Antworten lernen
+
+Antwortet ein Unternehmen auf deine Anfrage, merkt sich DataWipe die Absenderadresse:
+
+- Fehlt ein Kontakt oder ist er nur geraten oder aus der Liste, übernimmt DataWipe eine
+  Datenschutz-Adresse (`privacy@`, `datenschutz@`, `dpo@` …) automatisch. Offene Entwürfe werden angepasst.
+- Einen **manuell** eingetragenen Kontakt überschreibt DataWipe nie. Dann erscheint ein **Vorschlag** zum
+  Übernehmen (Filter „Kontakt-Vorschlag aus Antwort“).
+- `noreply@`-Adressen werden ignoriert.
+
+## Postfach-Einstellungen
+
+| Anbieter | IMAP | SMTP | Hinweis |
+|---|---|---|---|
+| GMX | imap.gmx.net:993 SSL | mail.gmx.net:587 STARTTLS | IMAP in den GMX-Einstellungen aktivieren |
+| WEB.DE | imap.web.de:993 SSL | smtp.web.de:587 STARTTLS | IMAP in den WEB.DE-Einstellungen aktivieren |
+| T-Online | secureimap.t-online.de:993 SSL | securesmtp.t-online.de:465 SSL | Separates „E-Mail-Passwort“ nötig |
+| freenet, Posteo, mailbox.org, IONOS | Vorlagen in der App | | |
+
+Andere Anbieter trägst du manuell ein. Hinweis: Gmail funktioniert nur mit App-Passwort, Outlook.com braucht
+OAuth (nicht unterstützt) und Proton nur über die Proton Mail Bridge.
+
+## Demo-Modus
+
+```bash
+npm run demo
+```
+
+Startet DataWipe auf Port 4748 mit erfundenen Beispieldaten. Im Demo-Modus wird nichts versendet und kein
+Postfach kontaktiert. Weitere Optionen:
+
+- `npm run demo -- --reset` setzt die Beispieldaten zurück.
+- `--port=<Port>` und `--dir=<Ordner>` lassen mehrere Demo-Instanzen parallel laufen.
