@@ -1,0 +1,128 @@
+<!doctype html>
+<!-- Quelle für docs/banner.jpg (1280×400) und docs/social-preview.jpg (1280×640, ?social).
+     Wird von scripts/screenshots.mjs gerendert. -->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>DataWipe Banner</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1280px; height: 400px; overflow: hidden; }
+  html.social, html.social body { height: 640px; }
+  body {
+    font-family: Inter, system-ui, sans-serif;
+    color: #e8ecf5;
+    background:
+      radial-gradient(900px 420px at 92% 50%, rgba(79, 127, 255, .28), transparent 70%),
+      radial-gradient(700px 380px at 0% 0%, rgba(31, 60, 192, .35), transparent 70%),
+      #0b1020;
+    display: grid;
+    grid-template-columns: 1fr 520px;
+    align-items: center;
+    padding: 0 72px;
+    gap: 40px;
+  }
+  /* feines Raster im Hintergrund */
+  body::before {
+    content: ""; position: fixed; inset: 0; pointer-events: none;
+    background-image:
+      linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px);
+    background-size: 32px 32px;
+    mask-image: linear-gradient(90deg, transparent, #000 40%, #000 80%, transparent);
+  }
+  .brand { display: flex; align-items: center; gap: 22px; }
+  .brand svg { width: 84px; height: 84px; flex: none; filter: drop-shadow(0 10px 30px rgba(79,127,255,.45)); }
+  .brand h1 { font-family: 'Inter Display', Inter, sans-serif; font-weight: 800; font-size: 76px; letter-spacing: -2px; line-height: 1; }
+  .tagline { margin-top: 26px; font-size: 30px; font-weight: 600; line-height: 1.25; letter-spacing: -.3px; max-width: 620px; }
+  .tagline em { font-style: normal; color: #8fb0ff; }
+  .sub { margin-top: 14px; font-size: 18px; color: #a7b0c4; line-height: 1.45; max-width: 600px; }
+  .chips { margin-top: 24px; display: flex; gap: 10px; flex-wrap: wrap; }
+  .chip { font-size: 14px; font-weight: 600; padding: 7px 13px; border-radius: 999px; border: 1px solid rgba(143,176,255,.35); color: #c9d6ff; background: rgba(79,127,255,.12); }
+  html:not(.social) .sub { display: none; }
+
+  /* Datenzeilen, die rechts zu Pixeln zerfallen */
+  .rows { display: flex; flex-direction: column; gap: 14px; }
+  .row { position: relative; height: 40px; display: flex; align-items: center; }
+  .field {
+    font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 17px; white-space: nowrap;
+    padding: 9px 16px; border-radius: 10px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.08);
+    -webkit-mask-image: linear-gradient(90deg, #000 var(--keep), transparent calc(var(--keep) + 18%));
+            mask-image: linear-gradient(90deg, #000 var(--keep), transparent calc(var(--keep) + 18%));
+  }
+  .field b { color: #8fb0ff; font-weight: 500; }
+  .px { position: absolute; border-radius: 3px; background: #c9d6ff; }
+  html.social .rows { gap: 18px; }
+</style>
+</head>
+<body>
+  <div>
+    <div class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <defs>
+          <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4f7fff"/><stop offset="1" stop-color="#1f3cc0"/></linearGradient>
+          <clipPath id="kept"><polygon points="0,0 39,0 28,64 0,64"/></clipPath>
+        </defs>
+        <rect width="64" height="64" rx="15" fill="url(#bg)"/>
+        <g clip-path="url(#kept)" fill="#fff">
+          <rect x="12" y="17" width="40" height="7" rx="3.5"/><rect x="12" y="28.5" width="40" height="7" rx="3.5"/><rect x="12" y="40" width="40" height="7" rx="3.5"/>
+        </g>
+        <g fill="#fff">
+          <rect x="39.5" y="17.5" width="6" height="6" rx="1.5" opacity=".7"/><rect x="47.5" y="15" width="4" height="4" rx="1" opacity=".4"/><rect x="49" y="22" width="3" height="3" rx=".8" opacity=".25"/>
+          <rect x="37.5" y="29" width="6" height="6" rx="1.5" opacity=".7"/><rect x="45.5" y="30" width="4" height="4" rx="1" opacity=".4"/><rect x="51" y="27" width="3" height="3" rx=".8" opacity=".25"/>
+          <rect x="35.5" y="40.5" width="6" height="6" rx="1.5" opacity=".7"/><rect x="43.5" y="42.5" width="4" height="4" rx="1" opacity=".4"/><rect x="49.5" y="40" width="3" height="3" rx=".8" opacity=".25"/>
+        </g>
+      </svg>
+      <h1>DataWipe</h1>
+    </div>
+    <p class="tagline">Was nicht gespeichert ist, <em>kann nicht geleakt werden.</em></p>
+    <p class="sub">Findet heraus, wer deine Daten hat, und setzt Auskunft und Löschung nach DSGVO durch – automatisiert, lokal, Open Source.</p>
+    <div class="chips">
+      <span class="chip">DSGVO Art. 15 · 17 · 21 · 77</span>
+      <span class="chip">🔒 100 % lokal</span>
+      <span class="chip">Open Source</span>
+    </div>
+  </div>
+  <div class="rows" id="rows"></div>
+<script>
+  const social = new URLSearchParams(location.search).has('social');
+  document.documentElement.classList.toggle('social', social);
+  const rows = [
+    ['name', 'Erika Mustermann', 72],
+    ['e-mail', 'erika.demo@gmx.de', 58],
+    ['adresse', 'Musterstraße 1, Musterstadt', 44],
+    ['geburtsdatum', '12.04.1985', 30],
+    ['bestellungen', '214 seit 2019', 18],
+    ...(social ? [['bonitaet', 'Score 97,2 %', 8]] : []),
+  ];
+  // deterministische Pixel (gleiches Bild bei jedem Rendern)
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const box = document.getElementById('rows');
+  for (const [key, value, keep] of rows) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const field = document.createElement('div');
+    field.className = 'field';
+    field.style.setProperty('--keep', `${keep}%`);
+    field.innerHTML = `<b>${key}:</b> ${value}`;
+    row.append(field);
+    box.append(row);
+    const width = field.getBoundingClientRect().width;
+    const start = width * (keep / 100) + 26;
+    for (let i = 0; i < 14; i++) {
+      const x = start + i * 24 + rnd() * 14;
+      if (x > 510) break;
+      const size = Math.max(3, 11 - i * 0.7 + rnd() * 2);
+      const px = document.createElement('span');
+      px.className = 'px';
+      Object.assign(px.style, {
+        left: `${x}px`, top: `${20 - size / 2 + (rnd() - 0.5) * 18}px`,
+        width: `${size}px`, height: `${size}px`, opacity: String(Math.max(0.06, 0.75 - i * 0.06)),
+      });
+      row.append(px);
+    }
+  }
+</script>
+</body>
+</html>
