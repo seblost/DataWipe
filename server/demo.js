@@ -108,6 +108,29 @@ function seed(store) {
 
   // Kontakt-Vorschlag aus einer Antwort (manuell gepflegter Kontakt wird nicht überschrieben)
   store.run("UPDATE companies SET contact_email = 'service@reisebuero-sonnenschein.de', contact_source = 'manuell', contact_suggestion = 'datenschutz@reisebuero-sonnenschein.de' WHERE key = 'domain:reisebuero-sonnenschein.de'");
+
+  // Datenschutzvorfälle (frei erfunden): bestätigt, als Vorschlag aus dem Postfach und im zweiten Postfach
+  const incident = (acct, key, status, source, title, incidentDays, notifiedDays, types, text, from) => store.run(
+    `INSERT INTO incidents(account_id, company_id, status, source, title, incident_date, notified_at, data_types, description, excerpt, from_addr, source_key)
+     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    acct, cid(key), status, source, title, incidentDays == null ? null : days(incidentDays), days(notifiedDays),
+    JSON.stringify(types), status === 'bestaetigt' ? text : '', status === 'vorschlag' ? text : '', from, `demo-incident-${key}-${acct}`,
+  );
+  incident(accountId, 'domain:fitness-studio-beispiel.de', 'bestaetigt', 'postfach', 'Wichtige Information zu einem Sicherheitsvorfall',
+    420, 410, ['email', 'name', 'address', 'bank'],
+    'Unbekannte haben sich Zugriff auf unser Mitgliederverwaltungssystem verschafft. Betroffen sind Name, Anschrift, E-Mail-Adresse und IBAN. Passwörter sind nicht betroffen.',
+    'datenschutz@fitness-studio-beispiel.de');
+  incident(accountId, 'domain:reisebuero-sonnenschein.de', 'bestaetigt', 'manuell', 'Datenleck beim Buchungsdienstleister',
+    null, 150, ['name', 'email', 'phone', 'birthdate', 'id_document'],
+    'Per Brief informiert: Ein Dienstleister des Reisebüros wurde gehackt; Reisepassdaten der Buchung 2023 könnten betroffen sein.', null);
+  incident(accountId, 'domain:moebelhaus-beispiel.de', 'vorschlag', 'postfach', 'Information gemäß Art. 34 DSGVO',
+    null, 9, ['email', 'password'],
+    'Sehr geehrte Kundin, sehr geehrter Kunde,\n\nwir informieren Sie gemäß Art. 34 DSGVO über einen Datenschutzvorfall. Durch eine Sicherheitslücke in unserem Kundenkonto-System konnten Unbefugte E-Mail-Adressen und verschlüsselte Passwörter einsehen. Bitte ändern Sie vorsorglich Ihr Passwort.',
+    'sicherheit@moebelhaus-beispiel.de');
+  incident(acc2, 'domain:pizza-beispiel.de', 'bestaetigt', 'postfach', 'Security incident notification',
+    60, 55, ['email', 'address', 'phone', 'payment'],
+    'We detected unauthorized access to our ordering platform. Affected: email, delivery address, phone number and the last four digits of payment cards.',
+    'privacy@pizza-beispiel.de');
 }
 
 start({ dataDir, onStore: seed, open: !process.argv.includes('--no-open'), port: Number(arg('port') || process.env.DATAWIPE_PORT || 4748) });

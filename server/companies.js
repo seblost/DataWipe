@@ -93,6 +93,7 @@ export function listCompanies(store, accountId = null) {
   const sOn = acc ? `AND s.account_id = ${acc}` : '';
   const s2 = acc ? `AND s2.account_id = ${acc}` : '';
   const k = acc ? `AND k.account_id = ${acc}` : '';
+  const i = acc ? `AND i.account_id = ${acc}` : '';
   const rows = store.all(`
     SELECT c.*,
       COALESCE(SUM(s.count), 0) AS mail_count,
@@ -108,12 +109,16 @@ export function listCompanies(store, accountId = null) {
       (SELECT COUNT(*) FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ${k}) AS open_cases,
       EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id AND k.erased_at IS NOT NULL ${k}) AS watched,
       (SELECT COUNT(*) FROM violations v JOIN cases k ON k.id = v.case_id
-         WHERE v.company_id = c.id AND v.status = 'neu' ${k}) AS violations
+         WHERE v.company_id = c.id AND v.status = 'neu' ${k}) AS violations,
+      (SELECT COUNT(*) FROM incidents i WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i}) AS incident_count,
+      (SELECT MAX(COALESCE(i.incident_date, i.notified_at)) FROM incidents i
+         WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i}) AS last_incident_at
     FROM companies c
     LEFT JOIN senders s ON s.company_id = c.id ${sOn}
     WHERE c.status != 'alias'
     GROUP BY c.id
-    ${acc ? `HAVING sender_count > 0 OR EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id ${k})` : ''}
+    ${acc ? `HAVING sender_count > 0 OR EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id ${k})
+      OR EXISTS (SELECT 1 FROM incidents i WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i})` : ''}
     ORDER BY mail_count DESC, c.name COLLATE NOCASE`);
   return rows.map((r) => ({ ...parseCompany(r), account_ids: r.account_ids ? String(r.account_ids).split(',').map(Number) : [] }));
 }
@@ -127,6 +132,10 @@ export function companyDetail(store, id) {
   );
   c.cases = store.all('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC', id);
   c.violations = store.all("SELECT * FROM violations WHERE company_id = ? AND status != 'ignoriert' ORDER BY date DESC", id);
+  c.incidents = store.all(
+    `SELECT i.*, a.email AS account_email FROM incidents i LEFT JOIN accounts a ON a.id = i.account_id
+     WHERE i.company_id = ? AND i.status = 'bestaetigt' ORDER BY COALESCE(i.incident_date, i.notified_at) DESC`, id,
+  ).map((r) => ({ ...r, data_types: JSON.parse(r.data_types || '[]') }));
   return c;
 }
 
@@ -144,6 +153,7 @@ export function mergeCompanies(store, targetId, sourceIds) {
       store.run('UPDATE senders SET company_id = ? WHERE company_id = ?', targetId, sid);
       store.run('UPDATE cases SET company_id = ? WHERE company_id = ?', targetId, sid);
       store.run('UPDATE violations SET company_id = ? WHERE company_id = ?', targetId, sid);
+      store.run('UPDATE incidents SET company_id = ? WHERE company_id = ?', targetId, sid);
       if (!target.contact_email && src.contact_email) {
         store.run('UPDATE companies SET contact_email = ?, contact_source = ?, contact_url = ? WHERE id = ?',
           src.contact_email, src.contact_source, src.contact_url, targetId);

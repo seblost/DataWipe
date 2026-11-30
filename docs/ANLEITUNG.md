@@ -71,6 +71,28 @@ Im Vorgang kannst du dann:
 - **Beschwerde vorbereiten:** Der Beschwerdetext für die Aufsichtsbehörde enthält die Mails als Belege.
 - **Verstöße ignorieren:** Für erlaubte Mails, etwa eine Rechnung.
 
+## Datenschutzvorfälle
+
+Wurden bei einem Unternehmen Daten gestohlen oder offengelegt, muss es dich darüber informieren
+(Art. 34 DSGVO). Unter **Datenschutzvorfälle** sammelt DataWipe diese Meldungen je Postfach als Zeitleiste.
+
+- **Automatisch:** Bei jedem Scan, oder mit „Postfach durchsuchen“, sucht dein Mailserver nach typischen
+  Begriffen wie „Datenschutzvorfall“, „Sicherheitsvorfall“, „Datenpanne“, „Art. 34 DSGVO“ oder „data breach“,
+  im Betreff und im Text. Kann der Server keine Volltextsuche, wird nur der Betreff durchsucht. Nur die
+  Treffer werden lokal gelesen. Jeder Treffer erscheint als **Vorschlag**, den du übernimmst oder als
+  „Kein Vorfall“ verwirfst. Newsletter, die nur über Datenlecks berichten, Mails von Privatadressen und
+  Antworten auf deine eigenen Anfragen werden übersprungen.
+- **Manuell:** Mit „Vorfall erfassen“ trägst du Vorfälle ein, von denen du anders erfahren hast, zum
+  Beispiel per Brief. Das Unternehmen wählst du aus der Liste oder gibst eine neue Domain an.
+- **Betroffene Daten:** DataWipe schlägt die Datenarten anhand des Mailtexts vor, etwa E-Mail-Adresse,
+  Passwort, Anschrift oder Bankverbindung. Besonders heikle Daten sind rot markiert. Die Zusammenfassung
+  zeigt, wie oft welche Datenart betroffen war.
+- **Verknüpfung:** Unternehmen mit Vorfall tragen in der Liste ein 📛 (Filter „Mit Datenschutzvorfall“). Der
+  Vorfall erscheint auch im Unternehmensdialog und im zugehörigen Vorgang, ein guter Anlass für die
+  Löschung.
+- **Export:** CSV und eine druckbare Zeitleiste (Strg+P → PDF), etwa als Beleg für Schadensersatz nach
+  Art. 82 DSGVO.
+
 ## Postfach aufräumen
 
 Unter **Profil & Einstellungen → Postfach aufräumen** kannst du einstellen, dass DataWipe die zugeordneten

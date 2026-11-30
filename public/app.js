@@ -215,13 +215,15 @@ async function copyText(text) {
   try { await navigator.clipboard.writeText(text); toast('In die Zwischenablage kopiert', 'ok'); } catch { toast('Kopieren nicht möglich', 'bad'); }
 }
 
-async function downloadCsv() {
-  const res = await fetch(`/api/export.csv${acctQ()}`, { headers: { 'x-datawipe-token': TOKEN } });
+async function downloadFile(apiPath, name) {
+  const res = await fetch(`/api${apiPath}`, { headers: { 'x-datawipe-token': TOKEN } });
+  if (!res.ok) return toast('Export fehlgeschlagen', 'bad');
   const blob = await res.blob();
-  const a = h('a', { href: URL.createObjectURL(blob), download: `datawipe-export-${new Date().toISOString().slice(0, 10)}.csv` });
+  const a = h('a', { href: URL.createObjectURL(blob), download: `${name}-${new Date().toISOString().slice(0, 10)}.csv` });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
+const downloadCsv = () => downloadFile(`/export.csv${acctQ()}`, 'datawipe-export');
 function openReport(ids) {
   window.open(`/report?t=${encodeURIComponent(TOKEN)}${ids ? `&ids=${ids.join(',')}` : acctQ('&')}`, '_blank', 'noopener');
 }
@@ -280,6 +282,7 @@ const routes = [
   [/^#\/accounts$/, 'accounts', viewAccounts],
   [/^#\/companies$/, 'companies', viewCompanies],
   [/^#\/brokers$/, 'brokers', viewBrokers],
+  [/^#\/incidents$/, 'incidents', viewIncidents],
   [/^#\/cases$/, 'cases', viewCases],
   [/^#\/cases\/(\d+)$/, 'cases', viewCase],
   [/^#\/settings$/, 'settings', viewSettings],
@@ -322,6 +325,10 @@ async function refreshGlobal() {
     const b = document.getElementById('badge-cases');
     b.hidden = !n;
     b.textContent = n;
+    const bi = document.getElementById('badge-incidents');
+    bi.hidden = !s.counts.incidentSuggestions;
+    bi.textContent = s.counts.incidentSuggestions;
+    bi.title = 'Mögliche Vorfallsmeldungen zum Prüfen';
     document.getElementById('demo-badge').hidden = !s.settings.demo;
   } catch { /* ignorieren */ }
 }
@@ -358,12 +365,17 @@ async function viewDashboard() {
       stat(c.overdue, 'Frist überschritten', '#/cases', c.overdue ? 'bad' : ''),
       stat(c.unreviewed, 'Neue Antworten', '#/cases', c.unreviewed ? 'warn' : ''),
       stat(c.done, 'Löschungen bestätigt', '#/cases', c.done ? 'ok' : ''),
+      c.incidents ? stat(c.incidents, 'Datenschutzvorfälle', '#/incidents', 'bad') : null,
       c.watched ? stat(c.violations, c.violations ? 'Mails trotz Löschung' : `${c.watched} Löschung(en) überwacht`, '#/cases', c.violations ? 'bad' : 'ok') : null,
     ),
     s.attention.some((k) => k.violations) ? h('div', { class: 'notice bad' },
       h('b', {}, '⚠ Trotz bestätigter Löschung angeschrieben: '),
       s.attention.filter((k) => k.violations).map((k, i) => [i ? ', ' : '', h('a', { href: `#/cases/${k.id}` }, `${k.company_name} (${k.violations}×)`)]),
       ' – du kannst Widerspruch einlegen oder dich direkt bei der Aufsichtsbehörde beschweren.') : null,
+    c.incidentSuggestions ? h('div', { class: 'notice warn' },
+      h('b', {}, `🔎 ${c.incidentSuggestions} mögliche Meldung(en) über Datenschutzvorfälle gefunden. `),
+      'Prüfe, ob ein Unternehmen dir mitgeteilt hat, dass deine Daten betroffen sind. ',
+      h('a', { href: '#/incidents' }, 'Jetzt prüfen →')) : null,
     !s.settings.fileReplies && c.unfiled >= 3 ? h('div', { class: 'notice info small' },
       `📁 ${c.unfiled} Antworten von Unternehmen liegen noch in deinem Postfach verteilt. DataWipe kann sie automatisch in eigene Ordner einsortieren. `,
       h('a', { href: '#/settings' }, 'Einrichten →')) : null,
@@ -437,6 +449,8 @@ async function scanAccount(a, full = false) {
   await runJob(`Scanne ${a.email}`, () => api('POST', `/accounts/${a.id}/scan`, { full }), (r, close) => h('div', { class: 'notice ok' },
     h('p', {}, r.note || `${r.messages} Nachrichten in ${r.folders} Ordner(n) gelesen, ${r.newSenders} neue Absender. Insgesamt ${r.companies} Unternehmen.`),
     r.violations ? h('p', {}, h('b', {}, `⚠ ${r.violations} Mail(s) von Unternehmen trotz bestätigter Löschung gefunden.`)) : null,
+    r.incidents ? h('p', {}, h('b', {}, `🔎 ${r.incidents} mögliche Meldung(en) über Datenschutzvorfälle gefunden.`), ' ',
+      h('a', { href: '#/incidents', onClick: () => close() }, 'Prüfen →')) : null,
     h('button', { class: 'primary', onClick: () => { close(); location.hash = '#/companies'; } }, 'Unternehmen ansehen →')), { after: rerender });
 }
 
@@ -569,6 +583,7 @@ const COMPANY_FILTERS = {
   vorschlag: ['Kontakt-Vorschlag aus Antwort', (c) => c.status === 'aktiv' && Boolean(c.contact_suggestion)],
   datensammler: ['Datensammler', (c) => c.kind === 'broker'],
   ueberwacht: ['Löschung überwacht', (c) => Boolean(c.watched)],
+  vorfall: ['Mit Datenschutzvorfall', (c) => c.incident_count > 0],
   offen: ['Mit offenem Vorgang', (c) => Boolean(c.open_case_id)],
   ignoriert: ['Ignoriert', (c) => c.status === 'ignoriert'],
   alle: ['Alle', () => true],
@@ -614,7 +629,7 @@ async function viewCompanies() {
         onClick: (e) => { e.stopPropagation(); e.target.checked ? ui.selection.add(c.id) : ui.selection.delete(c.id); draw(); } });
       return h('tr', { class: 'clickable', onClick: () => companyDialog(c.id) },
         h('td', { onClick: (e) => { e.stopPropagation(); if (e.target !== cb) cb.click(); } }, cb),
-        h('td', {}, h('div', {}, h('b', {}, c.name), ' ', c.newsletter ? h('span', { class: 'badge', title: 'Versendet Newsletter' }, 'Newsletter') : null, kindBadge(c)),
+        h('td', {}, h('div', {}, h('b', {}, c.name), ' ', c.newsletter ? h('span', { class: 'badge', title: 'Versendet Newsletter' }, 'Newsletter') : null, kindBadge(c), incidentBadge(c)),
           h('div', { class: 'small muted' }, c.domains.slice(0, 3).join(', ') + (c.domains.length > 3 ? ` +${c.domains.length - 3}` : '')),
           c.account_ids.length && !currentAccount() && multiAccount() ? h('div', { class: 'row acct-row' }, c.account_ids.map((id) => accountTag(id))) : null),
         h('td', { class: 'num' }, c.kind === 'broker' ? h('span', { class: 'muted', title: 'Datensammler schreiben dir meist nicht' }, '–') : c.mail_count),
@@ -742,6 +757,15 @@ async function companyDialog(id) {
     h('b', {}, `⚠ ${c.violations.length} Mail(s) trotz bestätigter Löschung`),
     h('ul', { class: 'violations' }, c.violations.slice(0, 6).map((v) => h('li', {}, `${fmtDate(v.date)} · ${v.subject || '(ohne Betreff)'} `, h('span', { class: 'muted' }, v.from_addr))))) : null;
 
+  // Gemeldete Datenschutzvorfälle dieses Unternehmens (im gewählten Postfach)
+  const incidents = acc ? c.incidents.filter((i) => i.account_id === acc) : c.incidents;
+  const incidentBox = incidents.length ? h('div', { class: 'incident-mini' },
+    h('b', {}, `📛 ${incidents.length === 1 ? 'Gemeldeter Datenschutzvorfall' : `${incidents.length} gemeldete Datenschutzvorfälle`}`),
+    h('ul', {}, incidents.map((i) => h('li', {},
+      h('span', { class: 'mono small' }, fmtDate(i.incident_date || i.notified_at)), ' ', i.title, ' ',
+      typeChips(i.data_types, true), accountTag(i.account_email)))),
+    h('a', { href: '#/incidents', class: 'small' }, 'Zur Zeitleiste →')) : null;
+
   const sendersSection = senders.length ? [
     h('h3', {}, acc ? `Absender in ${accountById(acc)?.email || 'diesem Postfach'}` : 'Absender in deinen Postfächern'),
     otherMailboxes.length ? h('p', { class: 'small muted' }, `Schreibt auch an ${otherMailboxes.join(', ')} – dort ist es eine eigene Identität mit eigener Anfrage. Zum Wechseln links oben das Postfach wählen.`) : null,
@@ -772,6 +796,7 @@ async function companyDialog(id) {
     body: [
       kindBadge(c) ? h('p', {}, kindBadge(c)) : null,
       violationBox,
+      incidentBox,
       h('div', { class: 'grid grid-2' },
         h('div', {},
           h('div', { class: 'field' }, h('label', {}, 'Name'), name),
@@ -795,6 +820,7 @@ async function companyDialog(id) {
       { label: c.status === 'ignoriert' ? 'Wieder aktivieren' : 'Ignorieren', onClick: async (close) => {
         await api('PATCH', `/companies/${id}`, { status: c.status === 'ignoriert' ? 'aktiv' : 'ignoriert' }); close(); rerender();
       } },
+      { label: '📛 Vorfall erfassen', onClick: (close) => { close(); incidentForm(null, { companyId: id, companyName: c.name }); } },
       openCase
         ? { label: 'Vorgang öffnen', onClick: (close) => { close(); location.hash = `#/cases/${openCase.id}`; } }
         : { label: 'Auskunft anfordern', onClick: async (close) => {
@@ -815,6 +841,164 @@ async function companyDialog(id) {
       ...(changedEmail ? { contact_email: email.value, contact_source: chosenSource && chosenSource !== c.contact_source ? chosenSource : 'manuell', contact_url: chosenUrl } : {}),
     });
   }
+}
+
+// ---------------------------------------------------------------- Datenschutzvorfälle
+const TYPE_META = {
+  email: ['✉', 'E-Mail-Adresse'], password: ['🔑', 'Passwort'], name: ['👤', 'Name'], address: ['🏠', 'Anschrift'],
+  phone: ['📞', 'Telefonnummer'], birthdate: ['🎂', 'Geburtsdatum'], payment: ['💳', 'Zahlungsdaten'],
+  bank: ['🏦', 'Bankverbindung'], id_document: ['🪪', 'Ausweisdaten'], health: ['🩺', 'Gesundheitsdaten'], other: ['•', 'Sonstiges'],
+};
+// besonders heikle Datenarten hervorheben
+const SENSITIVE = new Set(['password', 'payment', 'bank', 'id_document', 'health']);
+
+function typeChips(types = [], small = false) {
+  if (!types.length) return small ? null : h('span', { class: 'muted small' }, 'Betroffene Daten unbekannt');
+  return h('span', { class: `type-chips ${small ? 'small' : ''}` }, types.map((t) => h('span', {
+    class: `type-chip ${SENSITIVE.has(t) ? 'sensitive' : ''}`, title: TYPE_META[t]?.[1] || t,
+  }, `${TYPE_META[t]?.[0] || '•'} ${TYPE_META[t]?.[1] || t}`)));
+}
+
+function incidentBadge(c) {
+  if (!c.incident_count) return null;
+  return h('span', { class: 'badge incident', title: `Zuletzt gemeldet: ${fmtDate(c.last_incident_at)}` },
+    `📛 ${c.incident_count > 1 ? `${c.incident_count} Vorfälle` : 'Datenschutzvorfall'}`);
+}
+
+/** Formular zum Erfassen, Bearbeiten oder Bestätigen eines Vorfalls */
+async function incidentForm(existing, { companyId = null, companyName = '', confirm = false } = {}) {
+  const acc = accountById(currentAccount());
+  if (!existing && !acc && multiAccount()) return toast('Bitte links oben ein Postfach wählen – der Vorfall gehört zu dieser Identität.', 'bad');
+  const companies = (await api('GET', `/companies${acctQ()}`)).filter((c) => c.status !== 'alias')
+    .sort((a, b) => a.name.localeCompare(b.name, 'de'));
+  const preset = existing?.company_id ?? companyId;
+  const companySel = h('select', {},
+    h('option', { value: '' }, '– Unternehmen wählen –'),
+    companies.map((c) => h('option', { value: String(c.id), selected: c.id === preset }, `${c.name} (${c.domains[0] || ''})`)),
+    preset && !companies.some((c) => c.id === preset) ? h('option', { value: String(preset), selected: true }, existing?.company_name || companyName) : null,
+    h('option', { value: 'new' }, '＋ Anderes Unternehmen (Domain eingeben) …'));
+  const domain = h('input', { type: 'text', placeholder: 'z. B. firma.de', hidden: true });
+  companySel.addEventListener('change', () => { domain.hidden = companySel.value !== 'new'; if (!domain.hidden) domain.focus(); });
+  const title = h('input', { type: 'text', value: existing?.title || '', placeholder: 'z. B. Hackerangriff auf Kundendatenbank' });
+  const toDate = (iso) => (iso ? new Date(iso).toISOString().slice(0, 10) : '');
+  const notified = h('input', { type: 'date', value: toDate(existing?.notified_at) || new Date().toISOString().slice(0, 10) });
+  const happened = h('input', { type: 'date', value: toDate(existing?.incident_date) });
+  const chosen = new Set(existing?.data_types || []);
+  const chipBox = h('div', { class: 'type-picker' }, Object.entries(TYPE_META).map(([key, [icon, label]]) => {
+    const cb = h('input', { type: 'checkbox', checked: chosen.has(key), onChange: (e) => (e.target.checked ? chosen.add(key) : chosen.delete(key)) });
+    return h('label', { class: `pick ${SENSITIVE.has(key) ? 'sensitive' : ''}` }, cb, `${icon} ${label}`);
+  }));
+  const desc = h('textarea', { class: 'short', rows: 5, value: existing?.description || (confirm ? (existing?.excerpt || '') : ''),
+    placeholder: 'Was ist passiert? Was hat das Unternehmen mitgeteilt? Welche Maßnahmen wurden empfohlen?' });
+  const field = (lbl, el, hint) => h('div', { class: 'field' }, h('label', {}, lbl), el, hint ? h('div', { class: 'hint' }, hint) : null);
+  const ownerEmail = existing?.account_email || acc?.email || app.accounts?.[0]?.email;
+
+  modal({
+    title: confirm ? 'Vorfall übernehmen' : existing ? 'Vorfall bearbeiten' : 'Datenschutzvorfall erfassen',
+    wide: true,
+    body: [
+      confirm ? h('div', { class: 'notice info small' }, 'DataWipe hat diese Mail als mögliche Vorfallsmeldung erkannt. Prüfe die Angaben – besonders die betroffenen Daten – und übernimm sie in deine Zeitleiste.') : null,
+      ownerEmail && multiAccount() ? h('p', { class: 'small muted' }, 'Postfach (Identität): ', h('b', { class: 'mono' }, ownerEmail)) : null,
+      h('div', { class: 'grid grid-2' },
+        h('div', {},
+          field('Unternehmen', companySel), domain,
+          field('Kurzbeschreibung', title),
+          h('div', { class: 'grid grid-2' },
+            field('Gemeldet am', notified),
+            field('Vorfall am (falls bekannt)', happened))),
+        h('div', {},
+          field('Betroffene Daten', chipBox, 'Rot markiert: besonders heikle Daten.'))),
+      field('Details', desc),
+    ],
+    actions: [
+      { label: confirm ? 'Übernehmen' : 'Speichern', primary: true, onClick: async (close) => {
+        const body = {
+          title: title.value, notified_at: notified.value || null, incident_date: happened.value || null,
+          data_types: [...chosen], description: desc.value,
+          ...(companySel.value === 'new' ? { domain: domain.value } : companySel.value ? { companyId: Number(companySel.value) } : {}),
+        };
+        if (!existing && !body.companyId && !body.domain) return toast('Bitte ein Unternehmen wählen oder eine Domain angeben', 'bad');
+        if (existing) await api('PATCH', `/incidents/${existing.id}`, { ...body, ...(confirm ? { status: 'bestaetigt' } : {}) });
+        else await api('POST', '/incidents', { ...body, accountId: currentAccount() });
+        toast(confirm ? 'In die Zeitleiste übernommen' : 'Gespeichert', 'ok');
+        close();
+        if (location.hash === '#/incidents') rerender(); else location.hash = '#/incidents';
+      } },
+    ],
+  });
+}
+
+async function viewIncidents() {
+  const { incidents } = await api('GET', `/incidents${acctQ()}`);
+  const suggestions = incidents.filter((i) => i.status === 'vorschlag');
+  const confirmed = incidents.filter((i) => i.status === 'bestaetigt');
+  const acc = accountById(currentAccount());
+  const canCreate = acc || !multiAccount();
+
+  // Zusammenfassung: wie oft war welche Datenart betroffen?
+  const byType = {};
+  for (const i of confirmed) for (const t of i.data_types) byType[t] = (byType[t] || 0) + 1;
+  const companiesAffected = new Set(confirmed.map((i) => i.company_id)).size;
+
+  const when = (i) => i.incident_date || i.notified_at || i.created_at;
+  const years = [...new Set(confirmed.map((i) => new Date(when(i)).getFullYear()))].sort((a, b) => b - a);
+
+  const suggestionCard = (i) => h('div', { class: 'incident-card suggestion' },
+    h('div', { class: 'row' },
+      h('div', { class: 'grow' },
+        h('b', {}, i.title), h('div', { class: 'small muted' }, `${fmtDate(i.notified_at)} · von ${i.from_addr || '–'} · ${i.company_name || ''}`, ' ', accountTag(i.account_email))),
+      h('button', { class: 'primary small', onClick: () => incidentForm(i, { confirm: true }) }, '✓ Als Vorfall übernehmen'),
+      h('button', { class: 'small', onClick: async () => { await api('PATCH', `/incidents/${i.id}`, { status: 'verworfen' }); toast('Verworfen'); rerender(); } }, 'Kein Vorfall')),
+    i.data_types.length ? h('div', { class: 'small' }, 'Erkannt: ', typeChips(i.data_types, true)) : null,
+    i.excerpt ? h('details', {}, h('summary', { class: 'small' }, 'Text der Mail anzeigen'), h('pre', { class: 'excerpt' }, i.excerpt)) : null);
+
+  const timelineItem = (i) => h('div', { class: 'incident-card' },
+    h('div', { class: 'inc-date' }, h('b', {}, new Date(when(i)).toLocaleDateString('de-DE', { day: '2-digit', month: 'short' })),
+      h('span', { class: 'small muted' }, i.incident_date ? 'Vorfall' : 'gemeldet')),
+    h('div', { class: 'inc-body' },
+      h('div', { class: 'row' },
+        h('button', { class: 'link inc-company', onClick: () => i.company_id && companyDialog(i.company_id) }, i.company_name || 'Unbekanntes Unternehmen'),
+        accountTag(i.account_email),
+        h('span', { class: 'badge' }, i.source === 'postfach' ? '✉ aus dem Postfach' : '✎ manuell'),
+        h('span', { class: 'grow' }),
+        h('button', { class: 'small', onClick: () => incidentForm(i) }, 'Bearbeiten'),
+        h('button', { class: 'small danger', onClick: async () => {
+          if (!(await confirmDialog('Vorfall löschen?', 'Der Eintrag wird aus deiner Zeitleiste entfernt. Die Mail in deinem Postfach bleibt unberührt.', 'Löschen', { danger: true }))) return;
+          await api('DELETE', `/incidents/${i.id}`); rerender();
+        } }, 'Löschen')),
+      h('div', {}, h('b', {}, i.title)),
+      h('div', { class: 'small muted' }, [i.incident_date ? `Vorfall am ${fmtDate(i.incident_date)}` : null, `gemeldet am ${fmtDate(i.notified_at)}`].filter(Boolean).join(' · ')),
+      typeChips(i.data_types),
+      i.description ? h('details', { open: i.description.length < 220 }, h('summary', { class: 'small' }, 'Details'), h('p', { class: 'small pre' }, i.description)) : null));
+
+  return h('div', {},
+    pageHead(['Datenschutzvorfälle ', scopeChip()], 'Meldungen von Unternehmen nach Art. 34 DSGVO – wann wurden welche deiner Daten offengelegt?',
+      h('button', { class: 'primary', onClick: () => incidentForm(null) }, '＋ Vorfall erfassen'),
+      h('button', { onClick: () => runJob('Nach Vorfallsmeldungen suchen', () => api('POST', `/incidents/scan${acctQ()}`), (r) => h('div', { class: `notice ${r.errors?.length ? 'warn' : 'ok'}` },
+        h('p', {}, r.note || `${r.found} neue mögliche Meldung(en) gefunden.`),
+        r.errors?.length ? h('ul', {}, r.errors.map((e) => h('li', {}, e))) : null), { after: rerender }) }, '🔍 Postfach durchsuchen'),
+      h('button', { onClick: () => downloadFile(`/incidents.csv${acctQ()}`, 'datawipe-vorfaelle') }, 'CSV'),
+      h('button', { onClick: () => window.open(`/incidents-report?t=${encodeURIComponent(TOKEN)}${acctQ('&')}`, '_blank', 'noopener') }, 'Zeitleiste drucken')),
+    !canCreate ? h('div', { class: 'notice info small' }, 'Du siehst alle Postfächer. Zum Erfassen eines Vorfalls links oben das betroffene Postfach wählen.') : null,
+    suggestions.length ? h('section', { class: 'card suggestions' },
+      h('h2', {}, `🔎 ${suggestions.length} mögliche Meldung(en) im Postfach`),
+      h('p', { class: 'small muted' }, 'Gefunden über typische Begriffe wie „Datenschutzvorfall“, „Sicherheitsvorfall“ oder „Art. 34 DSGVO“. Bitte prüfen – nicht jede Mail ist eine echte Meldung.'),
+      suggestions.map(suggestionCard)) : null,
+    confirmed.length ? h('div', { class: 'card incident-summary' },
+      h('div', { class: 'row' },
+        h('div', { class: 'sum-num' }, h('b', {}, confirmed.length), h('span', { class: 'small muted' }, confirmed.length === 1 ? 'Vorfall' : 'Vorfälle')),
+        h('div', { class: 'sum-num' }, h('b', {}, companiesAffected), h('span', { class: 'small muted' }, companiesAffected === 1 ? 'Unternehmen' : 'Unternehmen')),
+        h('div', { class: 'grow' },
+          h('div', { class: 'small muted' }, 'So oft waren deine Daten betroffen:'),
+          h('div', { class: 'type-chips' }, Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([t, n]) => h('span', { class: `type-chip ${SENSITIVE.has(t) ? 'sensitive' : ''}` }, `${TYPE_META[t]?.[0] || '•'} ${TYPE_META[t]?.[1] || t} · ${n}×`)))))) : null,
+    confirmed.length
+      ? years.map((y) => h('section', { class: 'inc-year' }, h('h2', { class: 'year' }, String(y)),
+        confirmed.filter((i) => new Date(when(i)).getFullYear() === y).map(timelineItem)))
+      : h('div', { class: 'card' }, h('p', { class: 'empty' }, suggestions.length
+        ? 'Noch keine bestätigten Vorfälle – prüfe die Vorschläge oben.'
+        : 'Noch keine Vorfälle erfasst. „Postfach durchsuchen“ findet Meldungen automatisch, oder erfasse einen Vorfall von Hand (z. B. wenn du per Brief informiert wurdest).')),
+    h('p', { class: 'small muted' }, '🔒 Die Suche läuft auf deinem Mailserver; nur gefundene Mails werden lokal gelesen. Nichts davon verlässt deinen Rechner.'),
+  );
 }
 
 // ---------------------------------------------------------------- Datensammler
@@ -1049,6 +1233,14 @@ async function viewCase(id) {
         h('div', {}, h('b', {}, 'Wächter aktiv'),
           h('div', { class: 'small' }, `Löschung bestätigt am ${fmtDate(k.erased_at)}. Schreibt ${k.company.name} dir ab dem ${fmtDate(k.watchSince)} trotzdem, meldet DataWipe das beim nächsten Scan oder Antwort-Abgleich.`,
             reported ? ` Bisher ${reported} Verstoß/Verstöße gemeldet.` : '')))));
+  }
+  if (k.incidents?.length) {
+    const last = k.incidents[0];
+    notices.push(h('div', { class: 'incident-mini' },
+      h('b', {}, `📛 ${k.company.name} hat dir ${k.incidents.length > 1 ? `${k.incidents.length} Datenschutzvorfälle` : 'einen Datenschutzvorfall'} gemeldet`),
+      h('div', { class: 'small' }, `Zuletzt am ${fmtDate(last.incident_date || last.notified_at)}: ${last.title} `, typeChips(last.data_types, true)),
+      !k.closed_at && ['access_draft', 'access_sent', 'access_answered'].includes(k.phase)
+        ? h('div', { class: 'small muted' }, 'Ein guter Grund, nach der Auskunft auch die Löschung zu beantragen – je weniger Daten das Unternehmen hat, desto weniger kann beim nächsten Vorfall offengelegt werden.') : null));
   }
   if (k.company.contact_suggestion) notices.push(h('div', { class: 'notice info' },
     '💡 Das Unternehmen hat von ', h('span', { class: 'mono' }, k.company.contact_suggestion), ' geantwortet. Als Datenschutz-Kontakt übernehmen? ',

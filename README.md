@@ -140,6 +140,7 @@ Mails sind als Belege bereits eingefügt.
 | 🔁 **Antwort-Abgleich** | Antworten und Rückläufer werden automatisch zugeordnet und auf Wunsch in eigene Postfach-Ordner einsortiert. |
 | 🗂️ **Datensammler** | Auskunfteien und Adresshändler direkt anschreiben. Geburtsdatum und frühere Anschriften gehen nur an sie. |
 | 👁️ **Wächter** | Erkennt Mails von Unternehmen, die deine Löschung bereits bestätigt haben. |
+| 📛 **Datenschutzvorfälle** | Sammelt Meldungen nach Art. 34 DSGVO als Zeitleiste: automatisch im Postfach gefunden oder von Hand erfasst, mit den betroffenen Datenarten. Export als CSV und PDF. |
 | 🪪 **Mehrere Identitäten** | Jedes Postfach bekommt getrennte Anfragen, damit Unternehmen deine Adressen nicht verknüpfen können. |
 | 📄 **Nachweis & Export** | CSV für Excel und ein druckbarer Nachweis (PDF) für deine Unterlagen oder die Beschwerde. |
 
@@ -241,7 +242,8 @@ DataWipe is a local app that shrinks your data footprint using the EU's General 
 access requests (Art. 15) and erasure requests (Art. 17) from your own mailbox. It tracks the one-month
 deadlines, matches replies, prepares reminders and, if a company ignores you, drafts a complaint to the
 data protection authority (Art. 77). After a confirmed erasure, it keeps watching and flags any company
-that keeps emailing you anyway.
+that keeps emailing you anyway. It also collects data breach notifications (Art. 34) that companies sent
+you into a timeline that shows which of your data was exposed and when.
 
 Everything runs on your own computer: no cloud, no account, no tracking. The interface is in German. The
 request letters are available in German and English.

@@ -233,8 +233,13 @@ export function caseDetail(store, id) {
   const messages = store.all('SELECT * FROM messages WHERE case_id = ? ORDER BY COALESCE(date, created_at), id', id)
     .map((m) => ({ ...m, attachments: m.attachments ? JSON.parse(m.attachments) : [] }));
   const violationList = store.all('SELECT * FROM violations WHERE case_id = ? ORDER BY date DESC', id);
+  // Datenschutzvorfälle, die das Unternehmen dieser Identität (Postfach) gemeldet hat
+  const incidents = store.all(
+    `SELECT * FROM incidents WHERE company_id = ? AND account_id IS ? AND status = 'bestaetigt'
+     ORDER BY COALESCE(incident_date, notified_at) DESC`, caseRow.company_id, caseRow.account_id,
+  ).map((r) => ({ ...r, data_types: JSON.parse(r.data_types || '[]') }));
   return {
-    ...caseRow, phase_label: PHASES[caseRow.phase], company, messages, violationList,
+    ...caseRow, phase_label: PHASES[caseRow.phase], company, messages, violationList, incidents,
     watchSince: caseRow.erased_at ? new Date(new Date(caseRow.erased_at).getTime() + (store.settings().watchGraceDays ?? 7) * 864e5).toISOString() : null,
     ...caseFlags(store, caseRow),
   };

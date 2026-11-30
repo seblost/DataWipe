@@ -135,6 +135,29 @@ const MIGRATIONS = [
   ALTER TABLE messages ADD COLUMN imap_uid INTEGER;
   ALTER TABLE messages ADD COLUMN filed_folder TEXT;
   `,
+  // v3: Datenschutzvorfälle (Art. 34 DSGVO), die Unternehmen gemeldet haben
+  `
+  CREATE TABLE IF NOT EXISTS incidents (
+    id            INTEGER PRIMARY KEY,
+    account_id    INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+    company_id    INTEGER REFERENCES companies(id) ON DELETE SET NULL,
+    status        TEXT NOT NULL DEFAULT 'bestaetigt',  -- vorschlag | bestaetigt | verworfen
+    source        TEXT NOT NULL DEFAULT 'manuell',     -- postfach | manuell
+    title         TEXT,
+    incident_date TEXT,                                -- wann es passiert ist (falls bekannt)
+    notified_at   TEXT,                                -- wann das Unternehmen informiert hat
+    data_types    TEXT NOT NULL DEFAULT '[]',
+    description   TEXT,
+    excerpt       TEXT,
+    from_addr     TEXT,
+    message_id    TEXT,
+    imap_folder   TEXT,
+    source_key    TEXT UNIQUE,
+    created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );
+  CREATE INDEX IF NOT EXISTS idx_incidents_company ON incidents(company_id);
+  ALTER TABLE accounts ADD COLUMN last_incident_scan_at TEXT;
+  `,
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -218,7 +241,7 @@ export class Store {
   /** Entfernt alle Nutzdaten (Konten, Unternehmen, Vorgänge, Einstellungen). */
   wipe() {
     this.tx(() => {
-      for (const t of ['violations', 'messages', 'cases', 'senders', 'companies', 'folder_state', 'accounts', 'settings']) {
+      for (const t of ['incidents', 'violations', 'messages', 'cases', 'senders', 'companies', 'folder_state', 'accounts', 'settings']) {
         this.run(`DELETE FROM ${t}`);
       }
     });

@@ -5,7 +5,10 @@ import { PRESETS, presetForEmail } from './mail/presets.js';
 import { withImap, listFolders, findSentFolder } from './mail/imap.js';
 import { verifySmtp } from './mail/smtp.js';
 import { startJob, getJob, runningJobs, friendlyError } from './jobs.js';
-import { scanAccount } from './scan.js';
+import { scanAccount, scanIncidentsOnly } from './scan.js';
+import {
+  DATA_TYPES, listIncidents, createIncident, updateIncident, deleteIncident, getIncident, incidentsCsv, incidentsReport,
+} from './incidents.js';
 import { listCompanies, companyDetail, mergeCompanies, setCompanyContact, accountFilter } from './companies.js';
 import { listBrokers, ensureBrokers, BROKER_CATEGORIES } from './brokers.js';
 import { cleanRoot, fileMessages, fileDemo, SUBFOLDERS } from './filing.js';
@@ -107,6 +110,8 @@ export function createApp(store, { token, port }) {
       brokers: cases.filter((c) => c.company_kind === 'broker').length,
       suggestions: companies.filter((c) => c.contact_suggestion && c.status === 'aktiv').length,
       unfiled: store.get(`SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NULL ${caseScope}`).n,
+      incidents: store.get(`SELECT COUNT(*) n FROM incidents WHERE status = 'bestaetigt' ${acc ? `AND account_id = ${acc}` : ''}`).n,
+      incidentSuggestions: store.get(`SELECT COUNT(*) n FROM incidents WHERE status = 'vorschlag' ${acc ? `AND account_id = ${acc}` : ''}`).n,
       filed: store.get(`SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NOT NULL AND filed_folder != '' ${caseScope}`).n,
     };
     const byPhase = {};
@@ -227,7 +232,10 @@ export function createApp(store, { token, port }) {
   api.post('/accounts/:id/scan', (req, res) => {
     const acc = store.get('SELECT * FROM accounts WHERE id = ?', Number(req.params.id));
     if (!acc) throw httpError(404, 'Postfach nicht gefunden');
-    if (req.body?.full) store.run('DELETE FROM folder_state WHERE account_id = ?', acc.id);
+    if (req.body?.full) {
+      store.run('DELETE FROM folder_state WHERE account_id = ?', acc.id);
+      store.run('UPDATE accounts SET last_incident_scan_at = NULL WHERE id = ?', acc.id);
+    }
     const job = startJob('scan', async (ctx) => {
       if (store.settings().demo) return { messages: 0, newSenders: 0, note: 'Demo-Modus: kein echtes Postfach' };
       return scanAccount(store, acc, ctx);
@@ -323,6 +331,36 @@ export function createApp(store, { token, port }) {
     if (!acc) throw httpError(400, 'Bitte links oben ein Postfach auswählen – von dort wird die Anfrage gesendet.');
     const companyIds = ensureBrokers(store, (req.body.keys || []).map(String));
     res.json(createAccessDrafts(store, companyIds, { accountId: acc }));
+  });
+
+  // ---------- Datenschutzvorfälle (Art. 34 DSGVO) ----------
+  api.get('/incidents', (req, res) => {
+    res.json({ incidents: listIncidents(store, selectedAccount(req)), dataTypes: DATA_TYPES.map(({ key, label }) => ({ key, label })) });
+  });
+  api.post('/incidents', (req, res) => res.json(createIncident(store, { ...req.body, accountId: selectedAccount(req) })));
+  api.patch('/incidents/:id', (req, res) => res.json(updateIncident(store, Number(req.params.id), req.body || {})));
+  api.delete('/incidents/:id', (req, res) => {
+    if (!getIncident(store, Number(req.params.id))) throw httpError(404, 'Vorfall nicht gefunden');
+    deleteIncident(store, Number(req.params.id));
+    res.json({ ok: true });
+  });
+  api.post('/incidents/scan', (req, res) => {
+    if (runningJobs().some((j) => ['scan', 'incidents'].includes(j.type))) throw httpError(409, 'Es läuft bereits ein Scan');
+    const acc = selectedAccount(req);
+    const job = startJob('incidents', async (ctx) => {
+      if (store.settings().demo) return { found: 0, note: 'Demo-Modus: kein echtes Postfach' };
+      const accounts = store.all(`SELECT * FROM accounts ${acc ? 'WHERE id = ?' : ''} ORDER BY id`, ...(acc ? [acc] : []));
+      const total = { found: 0, errors: [] };
+      for (const a of accounts) {
+        try { total.found += (await scanIncidentsOnly(store, a, ctx)).found; } catch (e) { total.errors.push(`${a.email}: ${friendlyError(e)}`); }
+      }
+      return total;
+    });
+    res.json({ jobId: job.id });
+  });
+  api.get('/incidents.csv', (req, res) => {
+    res.type('text/csv; charset=utf-8').set('Content-Disposition', 'attachment; filename="datawipe-vorfaelle.csv"')
+      .send(incidentsCsv(store, selectedAccount(req)));
   });
 
   // ---------- Vorgänge ----------
@@ -436,6 +474,11 @@ export function createApp(store, { token, port }) {
     const list = req.query.ids ? ids(String(req.query.ids).split(',')) : null;
     res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
     res.type('html').send(exportReport(store, list, selectedAccount(req)));
+  });
+  app.get('/incidents-report', (req, res) => {
+    if (req.query.t !== token) return res.status(401).send('Ungültiges Token – bitte aus der App heraus öffnen.');
+    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'");
+    res.type('html').send(incidentsReport(store, selectedAccount(req)));
   });
   app.use('/api', (req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
 

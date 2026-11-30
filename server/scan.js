@@ -2,6 +2,22 @@ import { withImap, listFolders, scanFolder, findSentFolder } from './mail/imap.j
 import { upsertSenders } from './companies.js';
 import { loadWatch, violationTarget, recordViolation, sourceKeyFor } from './watch.js';
 import { isFilingFolder } from './filing.js';
+import { searchIncidents } from './incidents.js';
+
+/** Gewählte Scan-Ordner; DataWipe-Ordner (einsortierte Antworten) nie als Quelle zählen. */
+function foldersToScan(store, account, folders) {
+  const chosen = account.scan_folders ? JSON.parse(account.scan_folders) : folders.filter((f) => f.defaultScan).map((f) => f.path);
+  return folders.filter((f) => chosen.includes(f.path) && !isFilingFolder(f.path, store.settings().fileRoot, f.delimiter));
+}
+
+/** Sucht nur nach Meldungen über Datenschutzvorfälle (ohne Absender-Scan). */
+export async function scanIncidentsOnly(store, account, ctx) {
+  return withImap(account, async (client) => {
+    ctx.update(`Durchsuche ${account.email} nach Vorfallsmeldungen …`);
+    const folders = foldersToScan(store, account, await listFolders(client));
+    return searchIncidents(client, store, account, folders.map((f) => f.path), ctx);
+  });
+}
 
 /** Scannt die Kopfzeilen eines Postfachs und gruppiert Absender nach Unternehmen. */
 export async function scanAccount(store, account, ctx) {
@@ -13,9 +29,7 @@ export async function scanAccount(store, account, ctx) {
       const sent = findSentFolder(folders);
       if (sent) store.run('UPDATE accounts SET sent_folder = ? WHERE id = ?', sent, account.id);
     }
-    const chosen = account.scan_folders ? JSON.parse(account.scan_folders) : folders.filter((f) => f.defaultScan).map((f) => f.path);
-    // DataWipe-Ordner (einsortierte Antworten) nie als Absenderquelle zählen
-    const toScan = folders.filter((f) => chosen.includes(f.path) && !isFilingFolder(f.path, store.settings().fileRoot, f.delimiter));
+    const toScan = foldersToScan(store, account, folders);
     const aggregates = new Map();
     const watch = loadWatch(store);
     const suspicious = [];
@@ -58,8 +72,19 @@ export async function scanAccount(store, account, ctx) {
       })) violations++;
     }
     if (violations) ctx.log(`${violations} Mail(s) von Unternehmen trotz bestätigter Löschung`);
+
+    // Datenschutzvorfälle: Suche läuft auf dem Mailserver, nur Treffer werden gelesen
+    ctx.update('Suche nach Meldungen über Datenschutzvorfälle …', 0.98);
+    let incidents = 0;
+    try {
+      const fresh = store.get('SELECT * FROM accounts WHERE id = ?', account.id);
+      incidents = (await searchIncidents(client, store, fresh, toScan.map((f) => f.path), ctx)).found;
+    } catch (e) {
+      ctx.log(`Vorfallsuche fehlgeschlagen: ${e.message}`);
+    }
+
     store.run("UPDATE accounts SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", account.id);
     const companies = store.get("SELECT COUNT(*) AS n FROM companies WHERE status != 'alias'").n;
-    return { messages: total, newSenders, companies, folders: toScan.length, violations };
+    return { messages: total, newSenders, companies, folders: toScan.length, violations, incidents };
   });
 }
