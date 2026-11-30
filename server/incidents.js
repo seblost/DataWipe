@@ -45,8 +45,22 @@ export function cleanTypes(list) {
   return [...new Set((Array.isArray(list) ? list : []).map(String).filter((k) => TYPE_KEYS.has(k)))];
 }
 
+/** Folgen eines Vorfalls, die einen Schaden begründen können (Art. 82 DSGVO) */
+export const CONSEQUENCES = [
+  { key: 'phishing', label: 'Mehr Spam / Phishing seit dem Vorfall' },
+  { key: 'fraud', label: 'Betrugsversuche mit meinen Daten (z. B. Anrufe, gefälschte Rechnungen)' },
+  { key: 'identity', label: 'Identitätsmissbrauch (z. B. Bestellungen oder Konten in meinem Namen)' },
+  { key: 'costs', label: 'Kosten entstanden (z. B. Kartensperrung, Porto, Auskunfteien)' },
+  { key: 'time', label: 'Zeitaufwand (Passwörter ändern, Konten prüfen, Behördenkontakt)' },
+  { key: 'worry', label: 'Sorge vor Missbrauch belastet mich' },
+];
+const CONSEQUENCE_KEYS = new Set(CONSEQUENCES.map((c) => c.key));
+export function cleanConsequences(list) {
+  return [...new Set((Array.isArray(list) ? list : []).map(String).filter((k) => CONSEQUENCE_KEYS.has(k)))];
+}
+
 function parseRow(r) {
-  return r ? { ...r, data_types: JSON.parse(r.data_types || '[]') } : null;
+  return r ? { ...r, data_types: JSON.parse(r.data_types || '[]'), consequences: JSON.parse(r.consequences || '[]') } : null;
 }
 
 /** Zeitpunkt für die Sortierung: Vorfallsdatum, sonst Meldedatum */
@@ -54,7 +68,9 @@ const whenSql = 'COALESCE(i.incident_date, i.notified_at, i.created_at)';
 
 export function listIncidents(store, accountId = null) {
   const rows = store.all(`
-    SELECT i.*, c.name AS company_name, c.domains AS company_domains, a.email AS account_email
+    SELECT i.*, c.name AS company_name, c.domains AS company_domains, a.email AS account_email,
+      (SELECT id FROM cases k WHERE k.incident_id = i.id AND k.kind = 'claim' ORDER BY k.id DESC LIMIT 1) AS claim_case_id,
+      (SELECT phase FROM cases k WHERE k.incident_id = i.id AND k.kind = 'claim' ORDER BY k.id DESC LIMIT 1) AS claim_phase
     FROM incidents i LEFT JOIN companies c ON c.id = i.company_id LEFT JOIN accounts a ON a.id = i.account_id
     WHERE i.status != 'verworfen' ${accountId ? 'AND i.account_id = ?' : ''}
     ORDER BY ${whenSql} DESC, i.id DESC`, ...(accountId ? [accountId] : []));
@@ -114,6 +130,13 @@ export function updateIncident(store, id, input) {
   if ('data_types' in input) set('data_types', JSON.stringify(cleanTypes(input.data_types)));
   if ('description' in input) set('description', String(input.description || '').slice(0, 5000));
   if (input.companyId || input.domain) set('company_id', resolveCompany(store, input));
+  if ('consequences' in input) set('consequences', JSON.stringify(cleanConsequences(input.consequences)));
+  if ('costs' in input) {
+    const c = input.costs === '' || input.costs == null ? null : Number(String(input.costs).replace(',', '.'));
+    if (c != null && (!Number.isFinite(c) || c < 0)) throw new Error('Ungültiger Betrag für Kosten');
+    set('costs', c);
+  }
+  if ('consequence_notes' in input) set('consequence_notes', String(input.consequence_notes || '').slice(0, 3000));
   if (sets.length) store.run(`UPDATE incidents SET ${sets.join(', ')} WHERE id = ?`, ...vals, id);
   return getIncident(store, id);
 }
@@ -245,4 +268,105 @@ pre{white-space:pre-wrap;font:12px/1.45 ui-monospace,Consolas,monospace;backgrou
 <p>${rows.length} gemeldete Vorfälle${Object.keys(byType).length ? ` · betroffen: ${Object.entries(byType).sort((a, b) => b[1] - a[1]).map(([t, n]) => `${esc(typeLabel(t))} (${n}×)`).join(', ')}` : ''}</p>
 ${items || '<p>Keine Vorfälle erfasst.</p>'}
 </body></html>`;
+}
+
+// ---------------------------------------------------------------- Schadensersatz (Art. 82 DSGVO)
+/*
+ * Keine Rechtsberatung: Die Einschätzung ordnet nur ein, was die Rechtsprechung bisher hat genügen lassen
+ * (EuGH C-300/21, C-340/21, C-687/21; BGH VI ZR 10/24), und schlägt einen Orientierungsbetrag vor.
+ */
+
+const SENSITIVE_WEIGHT = { password: 100, payment: 200, bank: 200, id_document: 300, health: 300 };
+const CONSEQUENCE_WEIGHT = { phishing: 100, fraud: 300, identity: 700, time: 50, worry: 100, costs: 0 };
+// Hinweise im Text, dass Dritte die Daten tatsächlich erlangt oder eingesehen haben (EuGH C-687/21)
+const THIRD_PARTY = /(abgeflossen|entwendet|gestohlen|veröffentlicht|darknet|dark web|kopiert|exfiltr|zugriff|zugegriffen|eingesehen|hacker|angriff|unbefugt|unauthori[sz]ed|stolen|accessed|leaked|exposed|attack)/i;
+
+/** Verjährung nach §§ 195, 199 BGB: 3 Jahre ab Ende des Jahres, in dem man vom Vorfall erfahren hat */
+export function limitationFor(knownAt, now = new Date()) {
+  if (!knownAt) return null;
+  const year = new Date(knownAt).getFullYear() + 3;
+  const deadline = new Date(year, 11, 31, 23, 59, 59);
+  const daysLeft = Math.ceil((deadline.getTime() - now.getTime()) / 864e5);
+  return { deadline: deadline.toISOString(), daysLeft, expired: daysLeft < 0, soon: daysLeft >= 0 && daysLeft <= 180 };
+}
+
+/**
+ * Indiz für Folgen: Wie viele neue Absender tauchten in den 6 Monaten vor bzw. nach dem Vorfall auf?
+ * Grundlage ist der lokale Scan (first_seen je Absender) – kein Beweis, aber ein greifbarer Hinweis.
+ */
+export function spamTrend(store, accountId, aroundIso, months = 6) {
+  if (!accountId || !aroundIso) return null;
+  const around = new Date(aroundIso);
+  const monthStart = (d, offset) => new Date(d.getFullYear(), d.getMonth() + offset, 1);
+  const buckets = [];
+  for (let m = -months; m < months; m++) {
+    const from = monthStart(around, m);
+    const to = monthStart(around, m + 1);
+    const n = store.get(
+      'SELECT COUNT(*) AS n FROM senders WHERE account_id = ? AND first_seen >= ? AND first_seen < ?',
+      accountId, from.toISOString(), to.toISOString(),
+    ).n;
+    // Monat aus lokaler Zeit bilden (toISOString würde z. B. den 1. August 00:00 MESZ zum 31. Juli machen)
+    const month = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}`;
+    buckets.push({ month, count: n, after: m >= 0, start: from.getTime() });
+  }
+  const now = Date.now();
+  const before = buckets.filter((b) => !b.after);
+  const after = buckets.filter((b) => b.after && b.start <= now);
+  for (const b of buckets) delete b.start;
+  const avg = (list) => (list.length ? list.reduce((s, b) => s + b.count, 0) / list.length : 0);
+  const avgBefore = avg(before);
+  const avgAfter = avg(after);
+  const scanned = store.get('SELECT last_scan_at FROM accounts WHERE id = ?', accountId)?.last_scan_at;
+  return {
+    buckets, avgBefore: Math.round(avgBefore * 10) / 10, avgAfter: Math.round(avgAfter * 10) / 10,
+    factor: avgBefore > 0 ? Math.round((avgAfter / avgBefore) * 10) / 10 : null,
+    notable: after.length > 0 && avgAfter >= 3 && avgAfter >= avgBefore * 1.5,
+    scanned: Boolean(scanned),
+  };
+}
+
+const roundTo = (n, step) => Math.round(n / step) * step;
+
+/** Einschätzung eines möglichen Schadensersatzanspruchs zu einem Vorfall */
+export function assessClaim(store, incident) {
+  const reasons = [];
+  const warnings = [];
+  let points = 0;
+  const types = incident.data_types || [];
+  const cons = incident.consequences || [];
+  const sensitive = types.filter((t) => SENSITIVE_WEIGHT[t]);
+
+  if (types.length) { points += 1; reasons.push(`Betroffen: ${types.map((t) => DATA_TYPES.find((d) => d.key === t)?.label || t).join(', ')} – damit hast du die Kontrolle über diese Daten verloren.`); }
+  else warnings.push('Unklar, welche Daten betroffen sind. Fordere zuerst Auskunft zum Vorfall an – ohne diese Angabe ist ein Anspruch schwer zu begründen.');
+  if (sensitive.length) { points += Math.min(4, sensitive.length * 2); reasons.push('Besonders schutzwürdige Daten betroffen (z. B. Passwort, Bank- oder Ausweisdaten) – das wiegt schwerer.'); }
+
+  const text = `${incident.title || ''} ${incident.description || ''} ${incident.excerpt || ''}`;
+  if (THIRD_PARTY.test(text)) { points += 1; reasons.push('Laut Meldung hatten Unbefugte Zugriff auf die Daten – ein bloß hypothetisches Risiko reicht nach dem EuGH nicht, ein tatsächlicher Zugriff schon.'); }
+  else warnings.push('Aus der Meldung geht nicht klar hervor, dass Dritte die Daten tatsächlich erlangt haben. Das solltest du per Auskunft klären.');
+
+  const consPoints = { phishing: 1, fraud: 3, identity: 3, costs: 2, time: 1, worry: 1 };
+  for (const c of cons) points += consPoints[c] || 0;
+  if (cons.length) reasons.push(`Konkrete Folgen angegeben: ${cons.map((c) => CONSEQUENCES.find((x) => x.key === c)?.label).filter(Boolean).join('; ')}.`);
+  else warnings.push('Keine konkreten Folgen angegeben. Der bloße Kontrollverlust kann genügen, führt aber meist nur zu geringen Beträgen.');
+  if (cons.includes('worry') && cons.length === 1) warnings.push('Sorge allein muss nachvollziehbar sein (EuGH C-340/21) – beschreibe kurz, warum.');
+
+  const limitation = limitationFor(incident.notified_at || incident.incident_date);
+  if (limitation?.expired) warnings.unshift(`Der Anspruch ist wahrscheinlich verjährt (Frist endete am ${formatDate(limitation.deadline)}).`);
+  else if (limitation?.soon) warnings.unshift(`Achtung: Verjährung am ${formatDate(limitation.deadline)} – in ${limitation.daysLeft} Tagen.`);
+
+  // Orientierungsbetrag: ~100 € für bloßen Kontrollverlust (BGH VI ZR 10/24), mehr bei heiklen Daten/Folgen
+  let amount = types.length ? 100 : 50;
+  for (const t of sensitive) amount += SENSITIVE_WEIGHT[t];
+  for (const c of cons) amount += CONSEQUENCE_WEIGHT[c] || 0;
+  amount = roundTo(amount, 50);
+  const material = Number(incident.costs) > 0 ? Number(incident.costs) : 0;
+
+  const level = limitation?.expired ? 'verjaehrt' : points >= 6 ? 'gut' : points >= 3 ? 'mittel' : 'schwach';
+  return {
+    level,
+    label: { gut: 'Gut begründet', mittel: 'Begründbar', schwach: 'Eher schwach', verjaehrt: 'Wahrscheinlich verjährt' }[level],
+    points, reasons, warnings, limitation,
+    suggested: { immaterial: amount, material, total: amount + material },
+  };
 }

@@ -93,6 +93,35 @@ Wurden bei einem Unternehmen Daten gestohlen oder offengelegt, muss es dich dar�
 - **Export:** CSV und eine druckbare Zeitleiste (Strg+P → PDF), etwa als Beleg für Schadensersatz nach
   Art. 82 DSGVO.
 
+### Schadensersatz prüfen und fordern (Art. 82 DSGVO)
+
+> **Keine Rechtsberatung.** DataWipe ordnet deinen Fall nur grob ein. Ob und in welcher Höhe ein Anspruch
+> besteht, entscheidet im Streitfall ein Gericht.
+
+Über **⚖ Anspruch prüfen** an einem bestätigten Vorfall öffnet sich eine Seite in drei Schritten:
+
+1. **Einschätzung:** „Eher schwach“, „Begründbar“ oder „Gut begründet“ mit den Gründen dafür und dem, was
+   du beachten solltest. Die Einschätzung folgt der bisherigen Rechtsprechung: Kontrollverlust kann
+   genügen (BGH VI ZR 10/24), begründete Sorge ebenso (EuGH C‑340/21), ein bloß hypothetisches Risiko nicht
+   (EuGH C‑687/21). Angezeigt wird auch die **Verjährung** (3 Jahre ab Ende des Jahres, in dem du davon
+   erfahren hast), mit Warnung, wenn sie naht.
+2. **Folgen & Beweise:** Du kreuzt an, was passiert ist (mehr Phishing, Betrugsversuche,
+   Identitätsmissbrauch, Kosten, Zeitaufwand, Sorge), trägst Kosten ein und beschreibst den Fall kurz.
+   - **Spam-Indiz:** Ein Diagramm zeigt aus deinem lokalen Scan, ob seit dem Vorfall mehr unbekannte
+     Absender schreiben.
+   - **Auskunft zum Vorfall:** Das Schreiben fragt nach Art. 15 und 34 gezielt, welche Daten betroffen
+     sind, ob Dritte sie erlangt haben, was das Unternehmen unternommen hat und ob es den Vorfall der
+     Behörde gemeldet hat.
+3. **Forderung:** DataWipe schlägt einen Orientierungsbetrag vor, rund 100 € für den bloßen
+   Kontrollverlust plus Zuschläge für heikle Daten und Folgen plus Kosten. Du kannst ihn anpassen.
+   - Das **Forderungsschreiben** entsteht als Entwurf mit Frist (Standard 14 Tage). Es nennt bewusst
+     **keine Bankverbindung**, die teilst du erst nach einer Zusage mit.
+   - Im Vorgang markierst du „Zahlung erhalten“ (auch einen Vergleichsbetrag) oder „Forderung abgelehnt“.
+     Reagiert niemand, gibt es eine Erinnerung mit letzter Frist.
+   - Nach einer Ablehnung oder ohne Reaktion zeigt DataWipe die nächsten Wege: Verbraucherzentrale,
+     Rechtsschutzversicherung, Anwalt, Verbandsklage bzw. Klageregister und Aufsichtsbehörde.
+     DataWipe klagt nicht für dich.
+
 ## Postfach aufräumen
 
 Unter **Profil & Einstellungen → Postfach aufräumen** kannst du einstellen, dass DataWipe die zugeordneten

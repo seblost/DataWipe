@@ -109,6 +109,8 @@ function seed(store) {
   // Kontakt-Vorschlag aus einer Antwort (manuell gepflegter Kontakt wird nicht überschrieben)
   store.run("UPDATE companies SET contact_email = 'service@reisebuero-sonnenschein.de', contact_source = 'manuell', contact_suggestion = 'datenschutz@reisebuero-sonnenschein.de' WHERE key = 'domain:reisebuero-sonnenschein.de'");
 
+  store.run("UPDATE accounts SET last_scan_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')");
+
   // Datenschutzvorfälle (frei erfunden): bestätigt, als Vorschlag aus dem Postfach und im zweiten Postfach
   const incident = (acct, key, status, source, title, incidentDays, notifiedDays, types, text, from) => store.run(
     `INSERT INTO incidents(account_id, company_id, status, source, title, incident_date, notified_at, data_types, description, excerpt, from_addr, source_key)

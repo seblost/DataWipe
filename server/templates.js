@@ -39,9 +39,35 @@ function signature(profile) {
 }
 
 /** Auskunftsersuchen nach Art. 15 DSGVO */
-export function accessRequest({ lang = 'de', profile, emails, company }) {
+/** Zusatzfragen, wenn die Auskunft einem gemeldeten Datenschutzvorfall gilt (Art. 15 + 34 DSGVO) */
+function incidentExtra(incident, lang) {
+  if (!incident) return '';
+  const when = formatDate(incident.notified_at || incident.incident_date, lang);
+  if (lang === 'de') {
+    return `Anlass ist der von Ihnen am ${when} mitgeteilte Datenschutzvorfall („${incident.title}“). Bitte teilen Sie mir dazu insbesondere mit:
+
+a) welche meiner personenbezogenen Daten konkret betroffen sind,
+b) wann und über welchen Zeitraum sich der Vorfall ereignet hat und wie er entdeckt wurde,
+c) ob meine Daten von Dritten eingesehen, kopiert oder veröffentlicht wurden und an wen sie gelangt sind,
+d) welche Maßnahmen Sie ergriffen haben, um die Folgen zu mildern und Wiederholungen zu verhindern,
+e) ob und wann Sie den Vorfall der Aufsichtsbehörde gemeldet haben (Art. 33 DSGVO), samt Aktenzeichen.
+
+`;
+  }
+  return `This request concerns the personal data breach you notified me of on ${when} ("${incident.title}"). In particular, please state:
+
+a) which of my personal data were affected,
+b) when and over what period the breach occurred and how it was discovered,
+c) whether my data were viewed, copied or published by third parties and to whom they were disclosed,
+d) what measures you have taken to mitigate its effects and prevent recurrence,
+e) whether and when you notified the supervisory authority (Art. 33 GDPR), including the reference number.
+
+`;
+}
+
+export function accessRequest({ lang = 'de', profile, emails, company, incident = null }) {
   const ident = identityBlock(lang, profile, emails, company.kind === 'broker');
-  const extra = brokerExtra(company, lang);
+  const extra = brokerExtra(company, lang) + incidentExtra(incident, lang);
   if (lang === 'de') {
     return {
       subject: `Auskunftsersuchen nach Art. 15 DSGVO${profile.name ? ` – ${profile.name}` : ''}`,
@@ -147,6 +173,7 @@ Kind regards${signature(profile)}`,
 
 /** Erinnerung / Mahnung mit Nachfrist */
 export function reminderRequest({ lang = 'de', profile, original, dueAt, newDueAt }) {
+  if (original.kind === 'claim') return claimReminder({ lang, profile, original, dueAt, newDueAt });
   const isErasure = original.kind === 'erasure';
   const quoted = String(original.body || '').split('\n').map((l) => `> ${l}`).join('\n');
   if (lang === 'de') {
@@ -282,4 +309,108 @@ Ich bitte Sie, den Sachverhalt zu prüfen und den Verantwortlichen zur Erfüllun
 
 Mit freundlichen Grüßen
 ${profile.name || ''}`;
+}
+// ---------------------------------------------------------------- Schadensersatz (Art. 82 DSGVO)
+const CONSEQUENCE_TEXT = {
+  de: {
+    phishing: 'Seit dem Vorfall erhalte ich spürbar mehr Spam- und Phishing-Nachrichten.',
+    fraud: 'Es kam zu Betrugsversuchen unter Verwendung meiner Daten.',
+    identity: 'Meine Daten wurden missbraucht, um in meinem Namen zu handeln (Identitätsmissbrauch).',
+    time: 'Ich musste Zeit aufwenden, um Passwörter zu ändern, Konten zu überprüfen und mich gegen Missbrauch abzusichern.',
+    worry: 'Die begründete Sorge, dass meine Daten missbraucht werden, belastet mich.',
+  },
+  en: {
+    phishing: 'Since the breach I have been receiving noticeably more spam and phishing messages.',
+    fraud: 'There have been fraud attempts using my data.',
+    identity: 'My data have been misused to act in my name (identity misuse).',
+    time: 'I had to spend time changing passwords, checking accounts and protecting myself against misuse.',
+    worry: 'The well-founded fear that my data will be misused is a burden to me.',
+  },
+};
+
+const euro = (n, lang) => `${Number(n).toLocaleString(lang === 'de' ? 'de-DE' : 'en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`;
+
+/**
+ * Außergerichtliche Geltendmachung von Schadensersatz nach Art. 82 DSGVO.
+ * Bewusst ohne Bankverbindung: Die teilt man erst mit, wenn das Unternehmen zahlen will.
+ */
+export function claimRequest({ lang = 'de', profile, emails, company, incident, typeLabels, amount, days }) {
+  const ident = identityBlock(lang, profile, emails, company.kind === 'broker');
+  const cons = (incident.consequences || []).filter((c) => CONSEQUENCE_TEXT[lang][c]).map((c) => CONSEQUENCE_TEXT[lang][c]);
+  const costs = Number(incident.costs) > 0 ? Number(incident.costs) : 0;
+  const notes = String(incident.consequence_notes || '').trim();
+  const when = formatDate(incident.notified_at || incident.incident_date, lang);
+  const types = typeLabels.length ? typeLabels.join(', ') : null;
+  if (lang === 'de') {
+    return {
+      subject: `Schadensersatz nach Art. 82 DSGVO – Datenschutzvorfall vom ${when}${profile.name ? ` – ${profile.name}` : ''}`,
+      body: `Sehr geehrte Damen und Herren,
+
+am ${when} haben Sie mich darüber informiert, dass meine personenbezogenen Daten von einem Datenschutzvorfall bei ${company.name} betroffen sind („${incident.title}“).${types ? ` Betroffen sind danach: ${types}.` : ''}
+
+Durch den Vorfall habe ich die Kontrolle über diese Daten verloren.${cons.length ? ` ${cons.join(' ')}` : ''}${costs ? ` Mir sind dadurch Kosten in Höhe von ${euro(costs, 'de')} entstanden.` : ''}${notes ? `\n\n${notes}` : ''}
+
+Nach Art. 82 Abs. 1 DSGVO hat jede Person, der wegen eines Verstoßes gegen die Verordnung ein materieller oder immaterieller Schaden entstanden ist, Anspruch auf Schadenersatz gegen den Verantwortlichen. Bereits der Verlust der Kontrolle über die eigenen Daten kann einen immateriellen Schaden darstellen (BGH, Urteil vom 18.11.2024, VI ZR 10/24), ebenso die begründete Befürchtung eines Missbrauchs (EuGH, Urteil vom 14.12.2023, C-340/21). Dass Ihre technischen und organisatorischen Maßnahmen (Art. 32 DSGVO) geeignet waren, haben Sie darzulegen und zu beweisen.
+
+Ich fordere Sie daher auf, mir einen Schadensersatz in Höhe von ${euro(amount, 'de')} zu leisten und mir dies innerhalb von ${days} Tagen nach Zugang dieses Schreibens zu bestätigen. Meine Bankverbindung teile ich Ihnen nach Ihrer Bestätigung mit.
+
+Sollte ich innerhalb dieser Frist keine zufriedenstellende Antwort erhalten, behalte ich mir vor, den Anspruch gerichtlich geltend zu machen oder mich einer Verbandsklage anzuschließen sowie Beschwerde bei der zuständigen Aufsichtsbehörde einzulegen.
+
+Zu meiner Identifikation:
+${ident}
+
+Mit freundlichen Grüßen${signature(profile)}`,
+    };
+  }
+  return {
+    subject: `Claim for compensation under Art. 82 GDPR – data breach of ${when}${profile.name ? ` – ${profile.name}` : ''}`,
+    body: `Dear Sir or Madam,
+
+on ${when} you informed me that my personal data were affected by a data breach at ${company.name} ("${incident.title}").${types ? ` According to your notice, the following data were affected: ${types}.` : ''}
+
+As a result of the breach I have lost control over these data.${cons.length ? ` ${cons.join(' ')}` : ''}${costs ? ` I have incurred costs of ${euro(costs, 'en')} as a result.` : ''}${notes ? `\n\n${notes}` : ''}
+
+Under Art. 82(1) GDPR, any person who has suffered material or non-material damage as a result of an infringement of the Regulation has the right to receive compensation from the controller. Even the loss of control over one's own data can constitute non-material damage, as can the well-founded fear of misuse (CJEU, judgment of 14 December 2023, C-340/21). It is for you to demonstrate that your technical and organisational measures (Art. 32 GDPR) were appropriate.
+
+I therefore request compensation of ${euro(amount, 'en')} and ask you to confirm this within ${days} days of receipt of this letter. I will provide my bank details once you have confirmed.
+
+Should I not receive a satisfactory reply within this period, I reserve the right to pursue the claim in court or to join a representative action, and to lodge a complaint with the competent supervisory authority.
+
+For identification:
+${ident}
+
+Kind regards${signature(profile)}`,
+  };
+}
+
+function claimReminder({ lang, profile, original, dueAt, newDueAt }) {
+  const quoted = String(original.body || '').split('\n').map((l) => `> ${l}`).join('\n');
+  if (lang === 'de') {
+    return {
+      subject: `Erinnerung: ${original.subject}`,
+      body: `Sehr geehrte Damen und Herren,
+
+am ${formatDate(original.date, 'de')} habe ich Schadensersatz nach Art. 82 DSGVO geltend gemacht (siehe unten). Die gesetzte Frist ist am ${formatDate(dueAt, 'de')} abgelaufen, ohne dass ich eine Antwort erhalten habe.
+
+Ich setze Ihnen hiermit eine letzte Frist bis zum ${formatDate(newDueAt, 'de')}. Nach Ablauf werde ich ohne weitere Ankündigung rechtliche Schritte prüfen.
+
+Mit freundlichen Grüßen${signature(profile)}
+
+----- Ursprüngliche Nachricht vom ${formatDate(original.date, 'de')} -----
+${quoted}`,
+    };
+  }
+  return {
+    subject: `Reminder: ${original.subject}`,
+    body: `Dear Sir or Madam,
+
+on ${formatDate(original.date, 'en')} I claimed compensation under Art. 82 GDPR (see below). The deadline expired on ${formatDate(dueAt, 'en')} without a reply.
+
+I hereby set a final deadline of ${formatDate(newDueAt, 'en')}. After that, I will consider legal action without further notice.
+
+Kind regards${signature(profile)}
+
+----- Original message of ${formatDate(original.date, 'en')} -----
+${quoted}`,
+  };
 }

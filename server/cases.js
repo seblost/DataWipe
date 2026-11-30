@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import { parseCompany } from './companies.js';
 import { languageFor } from './domains.js';
-import { accessRequest, erasureRequest, reminderRequest, violationNotice, complaintText } from './templates.js';
+import { accessRequest, erasureRequest, reminderRequest, violationNotice, complaintText, claimRequest } from './templates.js';
 import { addDaysDeadline, isPast, nowIso } from './dates.js';
+import { DATA_TYPES, getIncident } from './incidents.js';
 
 const AUTHORITIES = JSON.parse(
   fs.readFileSync(new URL('./data/authorities.json', import.meta.url), 'utf8'),
@@ -21,10 +22,15 @@ export const PHASES = {
   erasure_draft: 'Löschung: Entwurf',
   erasure_sent: 'Löschung beantragt',
   erasure_confirmed: 'Löschung bestätigt',
+  // Schadensersatz nach Art. 82 DSGVO (eigene Vorgangsart „claim“)
+  claim_draft: 'Forderung: Entwurf',
+  claim_sent: 'Forderung gestellt',
+  claim_paid: 'Zahlung erhalten',
+  claim_rejected: 'Forderung abgelehnt',
   closed: 'Geschlossen',
 };
 
-const OPEN_SENT = new Set(['access_sent', 'erasure_sent']);
+const OPEN_SENT = new Set(['access_sent', 'erasure_sent', 'claim_sent']);
 
 function touch(store, caseId, fields = {}) {
   const sets = Object.keys(fields).map((k) => `${k} = ?`);
@@ -54,7 +60,15 @@ function render(store, kind, caseRow, company, extra = {}) {
   const profile = store.profile();
   const emails = identityEmails(store, company.id, caseRow.account_id);
   const lang = extra.lang || caseRow.language;
-  if (kind === 'access') return accessRequest({ lang, profile, emails, company });
+  const incident = caseRow.incident_id ? getIncident(store, caseRow.incident_id) : null;
+  if (kind === 'access') return accessRequest({ lang, profile, emails, company, incident });
+  if (kind === 'claim') {
+    const typeLabels = (incident?.data_types || []).map((t) => DATA_TYPES.find((d) => d.key === t)?.label || t);
+    return claimRequest({
+      lang, profile, emails, company, incident, typeLabels,
+      amount: caseRow.claim_amount, days: store.settings().claimDays || 14,
+    });
+  }
   if (kind === 'erasure') {
     const access = store.get(
       "SELECT date FROM messages WHERE case_id = ? AND kind = 'access' AND status IN ('sent','bounced') ORDER BY id LIMIT 1",
@@ -116,7 +130,7 @@ export function createAccessDrafts(store, companyIds, { accountId = null } = {})
       // Die mitgelieferten Datensammler sind deutsche Unternehmen – unabhängig von ihrer Domain (.com)
       const language = company.kind === 'broker' ? 'de' : languageFor(company.domains, company.contact_email);
       for (const aid of targets) {
-        if (store.get('SELECT 1 FROM cases WHERE company_id = ? AND account_id = ? AND closed_at IS NULL', id, aid)) {
+        if (store.get("SELECT 1 FROM cases WHERE company_id = ? AND account_id = ? AND kind = 'dsgvo' AND closed_at IS NULL", id, aid)) {
           skipped.push({ id, name: company.name, reason: `Für ${accEmail(aid)} läuft bereits ein Vorgang` });
           continue;
         }
@@ -154,7 +168,7 @@ function lastSent(store, caseId, kinds) {
 }
 
 function reminderContext(store, caseRow) {
-  const kind = caseRow.phase.startsWith('erasure') ? 'erasure' : 'access';
+  const kind = caseRow.kind === 'claim' ? 'claim' : caseRow.phase.startsWith('erasure') ? 'erasure' : 'access';
   const original = lastSent(store, caseRow.id, [kind]);
   if (!original) throw new Error('Kein gesendetes Schreiben gefunden, auf das sich die Erinnerung beziehen kann');
   const days = store.settings().reminderDays || 14;
@@ -166,6 +180,7 @@ export function onMessageSent(store, msg, dueAt) {
   const caseRow = store.get('SELECT * FROM cases WHERE id = ?', msg.case_id);
   if (msg.kind === 'access') touch(store, caseRow.id, { phase: 'access_sent', due_at: dueAt });
   else if (msg.kind === 'erasure') touch(store, caseRow.id, { phase: 'erasure_sent', due_at: dueAt, reminder_count: 0 });
+  else if (msg.kind === 'claim') touch(store, caseRow.id, { phase: 'claim_sent', due_at: dueAt, reminder_count: 0 });
   else if (msg.kind === 'reminder') {
     touch(store, caseRow.id, { due_at: dueAt, reminder_count: caseRow.reminder_count + 1, reminded_at: nowIso() });
   } else if (msg.kind === 'violation') {
@@ -193,6 +208,18 @@ export function caseFlags(store, caseRow) {
   const violations = store.get("SELECT COUNT(*) AS n FROM violations WHERE case_id = ? AND status = 'neu'", caseRow.id).n;
   const watched = Boolean(caseRow.erased_at);
   const actions = [];
+  if (caseRow.kind === 'claim') {
+    // Forderung: bezahlt / abgelehnt / Erinnerung mit letzter Frist – keine Beschwerde (Behörden sprechen keinen Schadensersatz zu)
+    if (caseRow.closed_at) actions.push('reopen');
+    else {
+      if (bounced && !hasDraft) actions.push('resend');
+      if (caseRow.phase === 'claim_sent') actions.push('claim_paid', 'claim_rejected');
+      if (overdue && !hasDraft && caseRow.reminder_count === 0) actions.push('reminder');
+      actions.push('close');
+    }
+    const nextSteps = caseRow.phase === 'claim_rejected' || (overdue && caseRow.reminder_count > 0);
+    return { overdue, unreviewed, bounced, hasDraft, draftIds, violations: 0, watched: false, nextSteps, actions };
+  }
   if (caseRow.closed_at) {
     if (caseRow.phase === 'erasure_confirmed' && violations) {
       if (!hasDraft) actions.push('violation_notice');
@@ -240,13 +267,14 @@ export function caseDetail(store, id) {
   ).map((r) => ({ ...r, data_types: JSON.parse(r.data_types || '[]') }));
   return {
     ...caseRow, phase_label: PHASES[caseRow.phase], company, messages, violationList, incidents,
+    linkedIncident: caseRow.incident_id ? getIncident(store, caseRow.incident_id) : null,
     watchSince: caseRow.erased_at ? new Date(new Date(caseRow.erased_at).getTime() + (store.settings().watchGraceDays ?? 7) * 864e5).toISOString() : null,
     ...caseFlags(store, caseRow),
   };
 }
 
 /** Benutzeraktionen im Vorgang. */
-export function caseAction(store, id, action) {
+export function caseAction(store, id, action, payload = {}) {
   const caseRow = store.get('SELECT * FROM cases WHERE id = ?', id);
   if (!caseRow) throw new Error('Vorgang nicht gefunden');
   const flags = caseFlags(store, caseRow);
@@ -304,6 +332,17 @@ export function caseAction(store, id, action) {
     case 'dismiss_violations':
       store.run("UPDATE violations SET status = 'ignoriert' WHERE case_id = ? AND status = 'neu'", id);
       return {};
+    case 'claim_paid': {
+      const paid = payload.amount === '' || payload.amount == null ? caseRow.claim_amount : Number(String(payload.amount).replace(',', '.'));
+      if (!Number.isFinite(paid) || paid < 0) throw new Error('Ungültiger Betrag');
+      touch(store, id, { phase: 'claim_paid', paid_amount: paid, closed_at: nowIso(), close_reason: 'Zahlung erhalten' });
+      store.run("UPDATE messages SET reviewed = 1 WHERE case_id = ? AND direction = 'in'", id);
+      return {};
+    }
+    case 'claim_rejected':
+      touch(store, id, { phase: 'claim_rejected', closed_at: nowIso(), close_reason: 'Forderung abgelehnt' });
+      store.run("UPDATE messages SET reviewed = 1 WHERE case_id = ? AND direction = 'in'", id);
+      return {};
     case 'complaint':
       touch(store, id, { complained_at: nowIso() });
       return { complaint: complaint(store, id) };
@@ -312,7 +351,10 @@ export function caseAction(store, id, action) {
       touch(store, id, { closed_at: nowIso(), close_reason: 'Manuell geschlossen' });
       return {};
     case 'reopen':
-      touch(store, id, { closed_at: null, close_reason: null });
+      touch(store, id, {
+        closed_at: null, close_reason: null,
+        ...(caseRow.kind === 'claim' && ['claim_paid', 'claim_rejected'].includes(caseRow.phase) ? { phase: 'claim_sent' } : {}),
+      });
       return {};
     default:
       throw new Error('Unbekannte Aktion');
@@ -339,4 +381,70 @@ export function markManualSent(store, messageId, dateIso, deadlineFn) {
     store.run("UPDATE messages SET status = 'sent', date = ?, manual = 1, error = NULL WHERE id = ?", date, messageId);
     onMessageSent(store, msg, deadlineFn(msg, date));
   });
+}
+
+// ---------------------------------------------------------------- Datenschutzvorfall → Auskunft / Schadensersatz
+
+function incidentContext(store, incidentId) {
+  const incident = getIncident(store, incidentId);
+  if (!incident) throw new Error('Vorfall nicht gefunden');
+  if (incident.status !== 'bestaetigt') throw new Error('Bitte den Vorfall zuerst bestätigen');
+  if (!incident.company_id || !incident.account_id) throw new Error('Dem Vorfall fehlt Unternehmen oder Postfach');
+  const company = parseCompany(store.get('SELECT * FROM companies WHERE id = ?', incident.company_id));
+  return { incident, company };
+}
+
+/**
+ * Auskunft zum Vorfall (Art. 15 + 34): ein normaler DSGVO-Vorgang (zweistufig wie immer),
+ * dessen Schreiben zusätzlich gezielt nach dem Vorfall fragt.
+ */
+export function createIncidentAccess(store, incidentId) {
+  const { incident, company } = incidentContext(store, incidentId);
+  const open = store.get(
+    "SELECT id FROM cases WHERE company_id = ? AND account_id = ? AND kind = 'dsgvo' AND closed_at IS NULL",
+    company.id, incident.account_id,
+  );
+  if (open) return { caseId: open.id, existing: true };
+  return store.tx(() => {
+    const language = company.kind === 'broker' ? 'de' : languageFor(company.domains, company.contact_email);
+    const caseId = Number(store.run(
+      "INSERT INTO cases(company_id, account_id, phase, language, incident_id) VALUES(?, ?, 'access_draft', ?, ?)",
+      company.id, incident.account_id, language, incident.id,
+    ).lastInsertRowid);
+    const caseRow = store.get('SELECT * FROM cases WHERE id = ?', caseId);
+    insertDraft(store, caseId, 'access', company.contact_email, render(store, 'access', caseRow, company));
+    return { caseId, existing: false };
+  });
+}
+
+/** Schadensersatz nach Art. 82: eigener Vorgang (kind = claim) mit Forderungsschreiben als Entwurf */
+export function createClaim(store, incidentId, amount) {
+  const { incident, company } = incidentContext(store, incidentId);
+  const value = Number(String(amount ?? '').replace(',', '.'));
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Bitte einen Betrag größer 0 angeben');
+  if (value > 100000) throw new Error('Der Betrag wirkt unrealistisch hoch – bitte prüfen');
+  const open = store.get("SELECT id FROM cases WHERE incident_id = ? AND kind = 'claim' AND closed_at IS NULL", incident.id);
+  if (open) return { caseId: open.id, existing: true };
+  return store.tx(() => {
+    const language = company.kind === 'broker' ? 'de' : languageFor(company.domains, company.contact_email);
+    const caseId = Number(store.run(
+      "INSERT INTO cases(company_id, account_id, phase, language, kind, incident_id, claim_amount) VALUES(?, ?, 'claim_draft', ?, 'claim', ?, ?)",
+      company.id, incident.account_id, language, incident.id, Math.round(value * 100) / 100,
+    ).lastInsertRowid);
+    const caseRow = store.get('SELECT * FROM cases WHERE id = ?', caseId);
+    insertDraft(store, caseId, 'claim', company.contact_email, render(store, 'claim', caseRow, company));
+    return { caseId, existing: false };
+  });
+}
+
+/** Vorgänge zu einem Vorfall (Auskunft zum Vorfall, Forderung) */
+export function incidentCases(store, incidentId) {
+  const incident = getIncident(store, incidentId);
+  if (!incident) return { access: null, claim: null };
+  const access = store.get(
+    `SELECT id, phase, closed_at, incident_id FROM cases WHERE company_id = ? AND account_id = ? AND kind = 'dsgvo'
+     ORDER BY (incident_id = ?) DESC, id DESC LIMIT 1`, incident.company_id, incident.account_id, incident.id,
+  ) || null;
+  const claim = store.get("SELECT id, phase, closed_at, claim_amount, paid_amount, due_at FROM cases WHERE incident_id = ? AND kind = 'claim' ORDER BY id DESC LIMIT 1", incident.id) || null;
+  return { access, claim };
 }

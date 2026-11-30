@@ -349,3 +349,26 @@ ul.violations li { padding: 6px 10px; border-radius: 6px; background: color-mix(
 pre.excerpt { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Consolas, monospace; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; max-height: 240px; overflow: auto; }
 p.pre { white-space: pre-wrap; margin: 4px 0; }
 @media (max-width: 600px) { .incident-card { flex-direction: column; } .inc-date { flex-direction: row; gap: 8px; border-right: none; border-bottom: 2px solid var(--bad); padding: 0 0 6px; } }
+/* ---------- Schadensersatz (Art. 82) ---------- */
+.phase.claim { --ph: var(--broker); --ph-soft: var(--broker-soft); }
+.badge.claim { background: var(--broker-soft); color: var(--broker); }
+.badge.big { font-size: 13px; padding: 3px 12px; }
+.notice.legal { background: var(--surface-2); border-color: var(--border); }
+ul.pro, ul.con { margin: 4px 0 10px; padding-left: 20px; }
+ul.pro li::marker { content: "✓  "; color: var(--ok); }
+ul.con li::marker { content: "!  "; color: var(--warn); font-weight: 700; }
+ul.pro li, ul.con li { margin-bottom: 4px; }
+.cons-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.cons-list .check { align-items: flex-start; }
+.cons-list .check input { margin-top: 3px; }
+.spam-chart { display: flex; align-items: flex-end; gap: 4px; height: 110px; margin: 10px 0 4px; padding-bottom: 16px; position: relative; }
+.spam-chart .col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; position: relative; }
+.spam-chart .col span { position: absolute; bottom: -16px; font-size: 10px; color: var(--muted); }
+.spam-chart .bar { width: 100%; border-radius: 3px 3px 0 0; background: var(--border); }
+.spam-chart .bar.after { background: var(--bad); opacity: .75; }
+.spam-chart .col.marker::before { content: "Vorfall"; position: absolute; top: -2px; left: -6px; font-size: 10px; color: var(--bad); font-weight: 600; border-left: 2px dashed var(--bad); height: 100%; padding-left: 3px; }
+.claim-calc { display: flex; gap: 22px; flex-wrap: wrap; margin-bottom: 8px; }
+.claim-calc > div { display: flex; flex-direction: column; }
+.claim-calc b { font-size: 18px; }
+.claim-calc b.total { color: var(--broker); font-size: 22px; }
+.card.next-steps { border-left: 4px solid var(--broker); }

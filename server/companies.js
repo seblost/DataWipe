@@ -104,9 +104,9 @@ export function listCompanies(store, accountId = null) {
       GROUP_CONCAT(DISTINCT s.account_id) AS account_ids,
       (SELECT s2.display_name FROM senders s2 WHERE s2.company_id = c.id AND s2.display_name IS NOT NULL ${s2}
          ORDER BY s2.count DESC LIMIT 1) AS top_display_name,
-      (SELECT id FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ${k} ORDER BY k.id DESC LIMIT 1) AS open_case_id,
-      (SELECT phase FROM cases k WHERE k.company_id = c.id ${k} ORDER BY k.id DESC LIMIT 1) AS last_phase,
-      (SELECT COUNT(*) FROM cases k WHERE k.company_id = c.id AND k.closed_at IS NULL ${k}) AS open_cases,
+      (SELECT id FROM cases k WHERE k.company_id = c.id AND k.kind = 'dsgvo' AND k.closed_at IS NULL ${k} ORDER BY k.id DESC LIMIT 1) AS open_case_id,
+      (SELECT phase FROM cases k WHERE k.company_id = c.id AND k.kind = 'dsgvo' ${k} ORDER BY k.id DESC LIMIT 1) AS last_phase,
+      (SELECT COUNT(*) FROM cases k WHERE k.company_id = c.id AND k.kind = 'dsgvo' AND k.closed_at IS NULL ${k}) AS open_cases,
       EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id AND k.erased_at IS NOT NULL ${k}) AS watched,
       (SELECT COUNT(*) FROM violations v JOIN cases k ON k.id = v.case_id
          WHERE v.company_id = c.id AND v.status = 'neu' ${k}) AS violations,
@@ -130,7 +130,7 @@ export function companyDetail(store, id) {
     `SELECT s.*, a.email AS account_email FROM senders s JOIN accounts a ON a.id = s.account_id
      WHERE s.company_id = ? ORDER BY s.count DESC`, id,
   );
-  c.cases = store.all('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC', id);
+  c.cases = store.all("SELECT * FROM cases WHERE company_id = ? AND kind = 'dsgvo' ORDER BY id DESC", id);
   c.violations = store.all("SELECT * FROM violations WHERE company_id = ? AND status != 'ignoriert' ORDER BY date DESC", id);
   c.incidents = store.all(
     `SELECT i.*, a.email AS account_email FROM incidents i LEFT JOIN accounts a ON a.id = i.account_id

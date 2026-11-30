@@ -8,6 +8,7 @@ import { startJob, getJob, runningJobs, friendlyError } from './jobs.js';
 import { scanAccount, scanIncidentsOnly } from './scan.js';
 import {
   DATA_TYPES, listIncidents, createIncident, updateIncident, deleteIncident, getIncident, incidentsCsv, incidentsReport,
+  CONSEQUENCES, assessClaim, spamTrend,
 } from './incidents.js';
 import { listCompanies, companyDetail, mergeCompanies, setCompanyContact, accountFilter } from './companies.js';
 import { listBrokers, ensureBrokers, BROKER_CATEGORIES } from './brokers.js';
@@ -16,6 +17,7 @@ import { heuristicCandidates, webLookup } from './contacts.js';
 import { languageFor } from './domains.js';
 import {
   createAccessDrafts, regenerateDraft, listCases, caseDetail, caseAction, complaint, markManualSent, AUTHORITIES, PHASES,
+  createIncidentAccess, createClaim, incidentCases,
 } from './cases.js';
 import { sendMessages, validateForSend, deadlineFor } from './sender.js';
 import { syncReplies, syncDemo } from './replies.js';
@@ -112,6 +114,7 @@ export function createApp(store, { token, port }) {
       unfiled: store.get(`SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NULL ${caseScope}`).n,
       incidents: store.get(`SELECT COUNT(*) n FROM incidents WHERE status = 'bestaetigt' ${acc ? `AND account_id = ${acc}` : ''}`).n,
       incidentSuggestions: store.get(`SELECT COUNT(*) n FROM incidents WHERE status = 'vorschlag' ${acc ? `AND account_id = ${acc}` : ''}`).n,
+      claims: cases.filter((c) => c.kind === 'claim' && !c.closed_at).length,
       filed: store.get(`SELECT COUNT(*) n FROM messages WHERE direction = 'in' AND filed_folder IS NOT NULL AND filed_folder != '' ${caseScope}`).n,
     };
     const byPhase = {};
@@ -146,6 +149,7 @@ export function createApp(store, { token, port }) {
     s.sendDelaySec = Math.min(300, Math.max(0, Number(s.sendDelaySec) || 0));
     s.reminderDays = Math.min(60, Math.max(7, Number(s.reminderDays) || 14));
     s.watchGraceDays = Math.min(60, Math.max(0, Number(s.watchGraceDays ?? 7)));
+    s.claimDays = Math.min(60, Math.max(7, Number(s.claimDays) || 14));
     s.fileReplies = Boolean(s.fileReplies);
     s.fileMarkAutoSeen = Boolean(s.fileMarkAutoSeen);
     s.fileRoot = cleanRoot(s.fileRoot);
@@ -334,6 +338,24 @@ export function createApp(store, { token, port }) {
   });
 
   // ---------- Datenschutzvorfälle (Art. 34 DSGVO) ----------
+  // Schadensersatz prüfen: Einschätzung, Indizien, zugehörige Vorgänge
+  api.get('/incidents/:id/claim', (req, res) => {
+    const id = Number(req.params.id);
+    const incident = listIncidents(store).find((i) => i.id === id) || getIncident(store, id);
+    if (!incident) throw httpError(404, 'Vorfall nicht gefunden');
+    res.json({
+      incident,
+      assessment: assessClaim(store, incident),
+      spam: spamTrend(store, incident.account_id, incident.incident_date || incident.notified_at),
+      cases: incidentCases(store, id),
+      consequences: CONSEQUENCES,
+      dataTypes: DATA_TYPES.map(({ key, label }) => ({ key, label })),
+      claimDays: store.settings().claimDays || 14,
+    });
+  });
+  api.post('/incidents/:id/access', (req, res) => res.json(createIncidentAccess(store, Number(req.params.id))));
+  api.post('/incidents/:id/claim', (req, res) => res.json(createClaim(store, Number(req.params.id), req.body.amount)));
+
   api.get('/incidents', (req, res) => {
     res.json({ incidents: listIncidents(store, selectedAccount(req)), dataTypes: DATA_TYPES.map(({ key, label }) => ({ key, label })) });
   });
@@ -371,7 +393,7 @@ export function createApp(store, { token, port }) {
     if (!c) throw httpError(404, 'Vorgang nicht gefunden');
     res.json(c);
   });
-  api.post('/cases/:id/action', (req, res) => res.json(caseAction(store, Number(req.params.id), String(req.body.action))));
+  api.post('/cases/:id/action', (req, res) => res.json(caseAction(store, Number(req.params.id), String(req.body.action), req.body)));
   api.get('/cases/:id/complaint', (req, res) => res.json(complaint(store, Number(req.params.id))));
 
   api.patch('/messages/:id', (req, res) => {

@@ -9,6 +9,7 @@ export const SUBFOLDERS = {
   erasure: 'Löschungen',
   auto: 'Automatische Antworten',
   bounce: 'Unzustellbar',
+  claim: 'Schadensersatz',
 };
 
 /** Bereinigt den Namen des Hauptordners (keine Trennzeichen, keine Sonderzeichen). */
@@ -31,6 +32,7 @@ export function isFilingFolder(path, root, delimiter = '/') {
 export function subfolderFor(store, msg) {
   if (msg.kind === 'bounce') return 'bounce';
   if (msg.auto_reply) return 'auto';
+  if (store.get("SELECT 1 FROM cases WHERE id = ? AND kind = 'claim'", msg.case_id)) return 'claim';
   const sent = store.all(
     `SELECT kind FROM messages WHERE case_id = ? AND direction = 'out' AND status IN ('sent','bounced')
      AND date <= ? AND kind != 'reminder' ORDER BY date DESC, id DESC LIMIT 1`,

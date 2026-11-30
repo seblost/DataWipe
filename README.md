@@ -140,6 +140,7 @@ Mails sind als Belege bereits eingefügt.
 | 🔁 **Antwort-Abgleich** | Antworten und Rückläufer werden automatisch zugeordnet und auf Wunsch in eigene Postfach-Ordner einsortiert. |
 | 🗂️ **Datensammler** | Auskunfteien und Adresshändler direkt anschreiben. Geburtsdatum und frühere Anschriften gehen nur an sie. |
 | 👁️ **Wächter** | Erkennt Mails von Unternehmen, die deine Löschung bereits bestätigt haben. |
+| ⚖️ **Schadensersatz prüfen** | Ordnet einen Vorfall in die Rechtsprechung zu Art. 82 DSGVO ein und schlägt einen Orientierungsbetrag vor. Dazu kommen Verjährungsfrist, Spam-Indiz, eine Auskunft zum Vorfall und ein Forderungsschreiben mit Frist. Keine Rechtsberatung. |
 | 📛 **Datenschutzvorfälle** | Sammelt Meldungen nach Art. 34 DSGVO als Zeitleiste: automatisch im Postfach gefunden oder von Hand erfasst, mit den betroffenen Datenarten. Export als CSV und PDF. |
 | 🪪 **Mehrere Identitäten** | Jedes Postfach bekommt getrennte Anfragen, damit Unternehmen deine Adressen nicht verknüpfen können. |
 | 📄 **Nachweis & Export** | CSV für Excel und ein druckbarer Nachweis (PDF) für deine Unterlagen oder die Beschwerde. |

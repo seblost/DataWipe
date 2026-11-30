@@ -11,8 +11,8 @@ export function listBrokers(store, accountId = null) {
     const c = store.get('SELECT * FROM companies WHERE key = ?', `broker:${b.key}`);
     // Status je Postfach: jedes Postfach fragt als eigene Identität an
     const lastCase = !c ? null : accountId
-      ? store.get('SELECT * FROM cases WHERE company_id = ? AND account_id = ? ORDER BY id DESC LIMIT 1', c.id, accountId)
-      : store.get('SELECT * FROM cases WHERE company_id = ? ORDER BY id DESC LIMIT 1', c.id);
+      ? store.get("SELECT * FROM cases WHERE company_id = ? AND account_id = ? AND kind = 'dsgvo' ORDER BY id DESC LIMIT 1", c.id, accountId)
+      : store.get("SELECT * FROM cases WHERE company_id = ? AND kind = 'dsgvo' ORDER BY id DESC LIMIT 1", c.id);
     return {
       ...b,
       companyId: c?.id ?? null,

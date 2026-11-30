@@ -6,6 +6,7 @@ import { friendlyError } from './jobs.js';
 
 export function deadlineFor(store, msg, dateIso) {
   if (msg.kind === 'reminder' || msg.kind === 'violation') return addDaysDeadline(dateIso, store.settings().reminderDays || 14);
+  if (msg.kind === 'claim') return addDaysDeadline(dateIso, store.settings().claimDays || 14);
   return addMonthsDeadline(dateIso, 1);
 }
 

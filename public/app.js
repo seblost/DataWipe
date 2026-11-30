@@ -167,18 +167,23 @@ function deadlineBadge(c) {
 const PHASE_STYLE = {
   access_draft: 'access draft', access_sent: 'access wait', access_answered: 'answered done',
   erasure_draft: 'erasure draft', erasure_sent: 'erasure wait', erasure_confirmed: 'final done', closed: 'closed',
+  claim_draft: 'claim draft', claim_sent: 'claim wait', claim_paid: 'final done', claim_rejected: 'claim closed',
 };
+const FINAL_PHASES = new Set(['erasure_confirmed', 'claim_paid', 'claim_rejected']);
 // Fortschritt im Zwei-Stufen-Ablauf: 0–4 erledigte Schritte
 const PHASE_STEP = { access_draft: 0, access_sent: 1, access_answered: 2, erasure_draft: 2, erasure_sent: 3, erasure_confirmed: 4 };
 const PHASE_LABEL = {
   access_draft: 'Auskunft: Entwurf', access_sent: 'Auskunft angefragt', access_answered: 'Auskunft erhalten',
   erasure_draft: 'Löschung: Entwurf', erasure_sent: 'Löschung beantragt', erasure_confirmed: 'Löschung bestätigt', closed: 'Geschlossen',
+  claim_draft: 'Forderung: Entwurf', claim_sent: 'Forderung gestellt', claim_paid: 'Zahlung erhalten', claim_rejected: 'Forderung abgelehnt',
 };
 function phaseBadge(phase, closed) {
-  if (closed && phase !== 'erasure_confirmed') return h('span', { class: 'phase closed' }, 'Geschlossen');
+  if (closed && !FINAL_PHASES.has(phase)) return h('span', { class: 'phase closed' }, 'Geschlossen');
   return h('span', { class: `phase ${PHASE_STYLE[phase] || 'closed'}` }, PHASE_LABEL[phase] || phase);
 }
+const euro = (n) => `${Number(n || 0).toLocaleString('de-DE', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} €`;
 function phaseTrack(phase, closed) {
+  if (String(phase).startsWith('claim')) return null; // Forderungen haben eigene Schritte
   if (closed && phase !== 'erasure_confirmed') return null;
   const step = PHASE_STEP[phase] ?? 0;
   const names = ['Auskunft angefragt', 'Auskunft erhalten', 'Löschung beantragt', 'Löschung bestätigt'];
@@ -283,6 +288,7 @@ const routes = [
   [/^#\/companies$/, 'companies', viewCompanies],
   [/^#\/brokers$/, 'brokers', viewBrokers],
   [/^#\/incidents$/, 'incidents', viewIncidents],
+  [/^#\/incidents\/(\d+)$/, 'incidents', viewClaim],
   [/^#\/cases$/, 'cases', viewCases],
   [/^#\/cases\/(\d+)$/, 'cases', viewCase],
   [/^#\/settings$/, 'settings', viewSettings],
@@ -366,6 +372,7 @@ async function viewDashboard() {
       stat(c.unreviewed, 'Neue Antworten', '#/cases', c.unreviewed ? 'warn' : ''),
       stat(c.done, 'Löschungen bestätigt', '#/cases', c.done ? 'ok' : ''),
       c.incidents ? stat(c.incidents, 'Datenschutzvorfälle', '#/incidents', 'bad') : null,
+      c.claims ? stat(c.claims, 'Offene Forderungen', '#/cases', 'warn') : null,
       c.watched ? stat(c.violations, c.violations ? 'Mails trotz Löschung' : `${c.watched} Löschung(en) überwacht`, '#/cases', c.violations ? 'bad' : 'ok') : null,
     ),
     s.attention.some((k) => k.violations) ? h('div', { class: 'notice bad' },
@@ -961,6 +968,8 @@ async function viewIncidents() {
         accountTag(i.account_email),
         h('span', { class: 'badge' }, i.source === 'postfach' ? '✉ aus dem Postfach' : '✎ manuell'),
         h('span', { class: 'grow' }),
+        i.claim_phase ? h('a', { href: `#/cases/${i.claim_case_id}` }, phaseBadge(i.claim_phase, ['claim_paid', 'claim_rejected'].includes(i.claim_phase))) : null,
+        h('a', { class: 'btn small', href: `#/incidents/${i.id}` }, '⚖ Anspruch prüfen'),
         h('button', { class: 'small', onClick: () => incidentForm(i) }, 'Bearbeiten'),
         h('button', { class: 'small danger', onClick: async () => {
           if (!(await confirmDialog('Vorfall löschen?', 'Der Eintrag wird aus deiner Zeitleiste entfernt. Die Mail in deinem Postfach bleibt unberührt.', 'Löschen', { danger: true }))) return;
@@ -998,6 +1007,113 @@ async function viewIncidents() {
         ? 'Noch keine bestätigten Vorfälle – prüfe die Vorschläge oben.'
         : 'Noch keine Vorfälle erfasst. „Postfach durchsuchen“ findet Meldungen automatisch, oder erfasse einen Vorfall von Hand (z. B. wenn du per Brief informiert wurdest).')),
     h('p', { class: 'small muted' }, '🔒 Die Suche läuft auf deinem Mailserver; nur gefundene Mails werden lokal gelesen. Nichts davon verlässt deinen Rechner.'),
+  );
+}
+
+// ---------------------------------------------------------------- Schadensersatz prüfen (Art. 82 DSGVO)
+function spamChart(spam) {
+  if (!spam) return null;
+  if (!spam.scanned) return h('p', { class: 'small muted' }, 'Für dieses Postfach liegt noch kein Scan vor – scanne es, um zu sehen, ob seit dem Vorfall mehr unbekannte Absender schreiben.');
+  const max = Math.max(1, ...spam.buckets.map((b) => b.count));
+  const bars = h('div', { class: 'spam-chart', role: 'img', 'aria-label': `Neue Absender pro Monat, vorher im Schnitt ${spam.avgBefore}, nachher ${spam.avgAfter}` },
+    spam.buckets.map((b, idx) => {
+      const bar = h('div', { class: `bar ${b.after ? 'after' : ''}`, title: `${b.month}: ${b.count} neue Absender` });
+      bar.style.height = `${Math.max(2, Math.round((b.count / max) * 100))}%`;
+      return h('div', { class: `col ${idx === spam.buckets.length / 2 ? 'marker' : ''}` }, bar, h('span', {}, b.month.slice(5)));
+    }));
+  return h('div', {},
+    h('div', { class: 'row' }, h('b', { class: 'grow' }, 'Indiz: neue Absender pro Monat'),
+      h('span', { class: 'small muted' }, `vorher Ø ${spam.avgBefore} · nachher Ø ${spam.avgAfter}${spam.factor ? ` (${spam.factor}×)` : ''}`)),
+    bars,
+    h('p', { class: `small ${spam.notable ? '' : 'muted'}` }, spam.notable
+      ? '📈 Seit dem Vorfall schreiben dir deutlich mehr unbekannte Absender. Das ist kein Beweis, aber ein Indiz für mehr Spam/Phishing – wenn du das auch so erlebst, setze unten den Haken.'
+      : 'Kein auffälliger Anstieg neuer Absender seit dem Vorfall erkennbar.'));
+}
+
+async function viewClaim(id) {
+  const d = await api('GET', `/incidents/${id}/claim`);
+  const { incident: inc, assessment: a, spam, cases, consequences, claimDays } = d;
+  const levelCls = { gut: 'ok', mittel: 'warn', schwach: 'bad', verjaehrt: 'bad' }[a.level];
+  const confirmed = inc.status === 'bestaetigt';
+
+  // Folgen erfassen
+  const chosen = new Set(inc.consequences || []);
+  const consBox = h('div', { class: 'cons-list' }, consequences.map((c) => h('label', { class: 'check' },
+    h('input', { type: 'checkbox', checked: chosen.has(c.key), onChange: (e) => (e.target.checked ? chosen.add(c.key) : chosen.delete(c.key)) }), c.label)));
+  const costs = h('input', { type: 'number', min: 0, step: '0.01', value: inc.costs ?? '', placeholder: '0,00' });
+  const notes = h('textarea', { class: 'short', rows: 3, value: inc.consequence_notes || '', placeholder: 'Beschreibe kurz und sachlich, was passiert ist – z. B. „Am 12.03. kam eine gefälschte Rechnung im Namen des Shops mit meiner Anschrift.“' });
+  const saveCons = async () => {
+    await api('PATCH', `/incidents/${inc.id}`, { consequences: [...chosen], costs: costs.value, consequence_notes: notes.value });
+    toast('Gespeichert – Einschätzung aktualisiert', 'ok');
+    rerender();
+  };
+
+  // Forderung
+  const amount = h('input', { type: 'number', min: 1, step: '1', value: a.suggested.total });
+  const caseLink = (c, label) => h('div', { class: 'row' }, phaseBadge(c.phase, c.closed_at), h('a', { href: `#/cases/${c.id}` }, label));
+
+  return h('div', {},
+    h('p', {}, h('a', { href: '#/incidents' }, '← Alle Datenschutzvorfälle')),
+    pageHead(['Schadensersatz prüfen ', scopeChip()], `${inc.company_name || 'Unternehmen'} · ${inc.title}`),
+    !confirmed ? h('div', { class: 'notice warn' }, 'Dieser Eintrag ist noch ein Vorschlag. Übernimm ihn zuerst in die Zeitleiste.') : null,
+    h('div', { class: 'notice small legal' }, '⚖ ', h('b', {}, 'Keine Rechtsberatung. '),
+      'Die Einschätzung ordnet deinen Fall nur grob in die bisherige Rechtsprechung ein (EuGH, BGH). Ob und in welcher Höhe ein Anspruch besteht, entscheidet im Streitfall ein Gericht.'),
+
+    // 1. Einschätzung
+    h('div', { class: 'card' },
+      h('div', { class: 'row' }, h('h2', { class: 'grow' }, '1. Einschätzung'), h('span', { class: `badge big ${levelCls}` }, a.label)),
+      h('dl', { class: 'kv small' },
+        h('dt', {}, 'Gemeldet am'), h('dd', {}, fmtDate(inc.notified_at), inc.incident_date ? ` (Vorfall am ${fmtDate(inc.incident_date)})` : ''),
+        h('dt', {}, 'Betroffene Daten'), h('dd', {}, typeChips(inc.data_types)),
+        h('dt', {}, 'Verjährung'), h('dd', {}, a.limitation ? `${fmtDate(a.limitation.deadline)}${a.limitation.expired ? ' – abgelaufen' : ` (noch ${a.limitation.daysLeft} Tage)`}` : '–'),
+        h('dt', {}, 'Postfach'), h('dd', { class: 'mono' }, inc.account_email || '–')),
+      a.reasons.length ? h('div', {}, h('h3', {}, 'Spricht dafür'), h('ul', { class: 'pro' }, a.reasons.map((r) => h('li', {}, r)))) : null,
+      a.warnings.length ? h('div', {}, h('h3', {}, 'Zu beachten'), h('ul', { class: 'con' }, a.warnings.map((w) => h('li', {}, w)))) : null),
+
+    // 2. Folgen & Beweise
+    h('div', { class: 'card' },
+      h('h2', {}, '2. Folgen & Beweise'),
+      h('div', { class: 'grid grid-2' },
+        h('div', {},
+          h('h3', {}, 'Welche Folgen hatte der Vorfall für dich?'),
+          consBox,
+          h('div', { class: 'grid grid-2' },
+            h('div', { class: 'field' }, h('label', {}, 'Entstandene Kosten (€)'), costs,
+              h('div', { class: 'hint' }, 'Nur tatsächliche Ausgaben, am besten mit Beleg.'))),
+          h('div', { class: 'field' }, h('label', {}, 'Was ist passiert? (optional, fließt ins Schreiben ein)'), notes),
+          h('button', { class: 'primary', disabled: !confirmed, onClick: saveCons }, 'Speichern & neu einschätzen')),
+        h('div', {},
+          spamChart(spam),
+          h('hr'),
+          h('h3', {}, 'Auskunft zum Vorfall (Art. 15 + 34)'),
+          h('p', { class: 'small muted' }, 'Fragt gezielt, welche deiner Daten betroffen sind, ob Dritte sie erlangt haben und was das Unternehmen unternommen hat. Die Antwort ist oft der beste Beleg für deine Forderung.'),
+          cases.access
+            ? caseLink(cases.access, cases.access.incident_id === inc.id ? 'Auskunft zum Vorfall öffnen →' : 'Laufenden Vorgang öffnen →')
+            : h('button', { disabled: !confirmed, onClick: async () => {
+              const r = await api('POST', `/incidents/${inc.id}/access`);
+              location.hash = `#/cases/${r.caseId}`;
+            } }, '✉ Auskunft zum Vorfall anfordern')))),
+
+    // 3. Forderung
+    h('div', { class: 'card' },
+      h('h2', {}, '3. Schadensersatz fordern'),
+      cases.claim
+        ? h('div', {}, h('p', {}, `Forderung über ${euro(cases.claim.claim_amount)}${cases.claim.paid_amount != null ? ` · erhalten: ${euro(cases.claim.paid_amount)}` : ''}`),
+          caseLink(cases.claim, 'Forderungs-Vorgang öffnen →'))
+        : h('div', {},
+          h('div', { class: 'claim-calc' },
+            h('div', {}, h('span', { class: 'small muted' }, 'Immaterieller Schaden (Orientierung)'), h('b', {}, euro(a.suggested.immaterial))),
+            h('div', {}, h('span', { class: 'small muted' }, '+ Kosten'), h('b', {}, euro(a.suggested.material))),
+            h('div', {}, h('span', { class: 'small muted' }, '= Vorschlag'), h('b', { class: 'total' }, euro(a.suggested.total)))),
+          h('p', { class: 'small muted' }, 'Gerichte haben für den bloßen Kontrollverlust zuletzt rund 100 € zugesprochen; mehr ist bei heiklen Daten oder konkreten Folgen begründbar. Überhöhte Forderungen schwächen deine Position.'),
+          h('div', { class: 'row' },
+            h('div', { class: 'field' }, h('label', {}, 'Deine Forderung in €'), amount),
+            h('button', { class: 'primary', disabled: !confirmed || a.level === 'verjaehrt', onClick: async () => {
+              const r = await api('POST', `/incidents/${inc.id}/claim`, { amount: amount.value });
+              toast('Entwurf angelegt – bitte prüfen', 'ok');
+              location.hash = `#/cases/${r.caseId}`;
+            } }, '⚖ Forderungsschreiben erstellen')),
+          h('p', { class: 'small muted' }, `Das Schreiben setzt eine Frist von ${claimDays} Tagen und landet zuerst als Entwurf bei den Anfragen. Erst nach deiner Prüfung wird es versendet.`))),
   );
 }
 
@@ -1098,6 +1214,7 @@ const CASE_FILTERS = {
   entwuerfe: ['Entwürfe', (k) => k.draftIds.length > 0],
   laufend: ['Warten auf Antwort', (k) => !k.closed_at && ['access_sent', 'erasure_sent'].includes(k.phase) && !k.overdue],
   ueberwacht: ['Überwacht', (k) => k.watched],
+  forderungen: ['Forderungen', (k) => k.kind === 'claim'],
   abgeschlossen: ['Abgeschlossen', (k) => Boolean(k.closed_at)],
   alle: ['Alle', () => true],
 };
@@ -1190,17 +1307,73 @@ const ACTION_LABEL = {
   resend: ['✉ Erneut senden (neue Adresse)', 'primary'],
   violation_notice: ['✉ Widerspruch senden', 'primary'],
   dismiss_violations: ['Verstöße ignorieren', ''],
+  claim_paid: ['✓ Zahlung erhalten', 'primary'],
+  claim_rejected: ['Forderung abgelehnt', ''],
   close: ['Vorgang schließen', ''],
   reopen: ['Wieder öffnen', ''],
 };
 
+// Wege, wenn ein Unternehmen nicht zahlt (keine Rechtsberatung)
+const NEXT_STEPS = [
+  ['Verbraucherzentrale', 'Beratung zu deinem Fall, oft günstig oder kostenlos.', 'https://www.verbraucherzentrale.de'],
+  ['Rechtsschutzversicherung', 'Prüfe, ob deine Versicherung Datenschutz-Streitigkeiten abdeckt, und hole eine Deckungszusage ein.', null],
+  ['Anwalt für Datenschutzrecht', 'Lässt Erfolgsaussichten und Kostenrisiko einer Klage einschätzen.', null],
+  ['Verbandsklage / Sammelklage', 'Läuft bereits eine Verbandsklage zu diesem Vorfall, kannst du dich im Verbandsklageregister kostenlos anmelden.', 'https://www.bundesjustizamt.de'],
+  ['Aufsichtsbehörde', 'Eine Beschwerde lässt den Vorfall prüfen. Schadensersatz spricht die Behörde aber nicht zu.', null],
+];
+
+function claimNotices(k) {
+  const out = [];
+  if (k.linkedIncident) out.push(h('div', { class: 'incident-mini' },
+    h('b', {}, '⚖ Schadensersatz nach Art. 82 DSGVO'),
+    h('div', { class: 'small' }, `Zum Vorfall „${k.linkedIncident.title}“ vom ${fmtDate(k.linkedIncident.notified_at)}. `,
+      h('a', { href: `#/incidents/${k.linkedIncident.id}` }, 'Einschätzung & Beweise →'))));
+  if (k.phase === 'claim_draft') out.push(h('div', { class: 'notice info small' },
+    'Prüfe das Schreiben in Ruhe und passe es an deinen Fall an. Die Bankverbindung nennst du erst, wenn das Unternehmen zahlen will. ',
+    h('b', {}, 'DataWipe ersetzt keine Rechtsberatung.')));
+  if (k.unreviewed && k.phase === 'claim_sent') out.push(h('div', { class: 'notice info' }, h('b', {}, 'Antwort auf deine Forderung. '),
+    'Sagt das Unternehmen eine Zahlung zu oder hat gezahlt? Dann „Zahlung erhalten“. Lehnt es ab, markiere die Forderung als abgelehnt – ein Vergleichsangebot kannst du auch annehmen und den gezahlten Betrag eintragen.'));
+  if (k.overdue && !k.reminder_count) out.push(h('div', { class: 'notice warn' }, h('b', {}, 'Frist abgelaufen '), `(${fmtDate(k.due_at)}). Sende eine Erinnerung mit letzter Frist.`));
+  if (k.phase === 'claim_paid') out.push(h('div', { class: 'notice ok' }, `✓ Zahlung erhalten: ${euro(k.paid_amount)}.`));
+  if (k.nextSteps) {
+    out.push(h('div', { class: 'card next-steps' },
+      h('h2', {}, k.phase === 'claim_rejected' ? 'Forderung abgelehnt – deine Möglichkeiten' : 'Keine Reaktion – deine Möglichkeiten'),
+      h('p', { class: 'small muted' }, 'DataWipe klagt nicht für dich. Ob sich ein gerichtliches Vorgehen lohnt, hängt vom Einzelfall und vom Kostenrisiko ab.'),
+      h('ul', { class: 'list' }, NEXT_STEPS.map(([title, text, url]) => h('li', {},
+        h('div', {}, h('b', {}, title), h('div', { class: 'small muted' }, text)),
+        url ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', class: 'small' }, 'Website →') : null))),
+      h('p', { class: 'small' }, 'Tipp: Der Nachweis (PDF) dieses Vorgangs und die Zeitleiste der Vorfälle sind gute Unterlagen für ein Beratungsgespräch.')));
+  }
+  return out;
+}
+
+function claimPaidDialog(k) {
+  const amount = h('input', { type: 'number', min: 0, step: '0.01', value: k.claim_amount ?? '' });
+  modal({
+    title: 'Zahlung erhalten',
+    body: [h('p', {}, 'Welchen Betrag hast du erhalten? (Auch ein Vergleichsbetrag unter deiner Forderung.)'),
+      h('div', { class: 'field' }, h('label', {}, 'Erhaltener Betrag in €'), amount)],
+    actions: [{ label: 'Speichern', primary: true, onClick: async (close) => {
+      await api('POST', `/cases/${k.id}/action`, { action: 'claim_paid', amount: amount.value });
+      close(); toast('Vorgang abgeschlossen', 'ok'); rerender();
+    } }],
+  });
+}
+
 async function viewCase(id) {
   const k = await api('GET', `/cases/${id}`);
-  const order = ['access_sent', 'access_answered', 'erasure_sent', 'erasure_confirmed'];
-  const phaseIndex = { access_draft: -1, access_sent: 0, access_answered: 1, erasure_draft: 1, erasure_sent: 2, erasure_confirmed: 3 }[k.phase] ?? -1;
-  const stepLabels = ['Auskunft angefragt', 'Auskunft erhalten', 'Löschung beantragt', 'Löschung bestätigt'];
+  const isClaim = k.kind === 'claim';
+  const phaseIndex = (isClaim
+    ? { claim_draft: -1, claim_sent: 0, claim_rejected: 1, claim_paid: 2 }
+    : { access_draft: -1, access_sent: 0, access_answered: 1, erasure_draft: 1, erasure_sent: 2, erasure_confirmed: 3 })[k.phase] ?? -1;
+  const stepLabels = isClaim
+    ? ['Forderung gestellt', 'Antwort erhalten', 'Zahlung erhalten']
+    : ['Auskunft angefragt', 'Auskunft erhalten', 'Löschung beantragt', 'Löschung bestätigt'];
+  const lastStep = stepLabels.length - 1;
 
   const doAction = async (action) => {
+    if (action === 'claim_paid') return claimPaidDialog(k);
+    if (action === 'claim_rejected' && !(await confirmDialog('Forderung abgelehnt?', 'Der Vorgang wird geschlossen. DataWipe zeigt dir anschließend, welche Wege dir noch offenstehen.', 'Als abgelehnt markieren'))) return;
     if (action === 'close' && !(await confirmDialog('Vorgang schließen?', 'Offene Entwürfe werden verworfen. Fristen werden nicht mehr überwacht. Du kannst den Vorgang später wieder öffnen.', 'Schließen'))) return;
     if (action === 'start_erasure' && k.phase === 'access_sent' && !(await confirmDialog('Löschung ohne Auskunft beantragen?', 'Die Frist für die Auskunft ist abgelaufen, ohne dass du sie als erhalten markiert hast. Du kannst trotzdem direkt die Löschung beantragen – oder zuerst eine Erinnerung senden.', 'Löschung beantragen'))) return;
     if (action === 'dismiss_violations' && !(await confirmDialog('Verstöße ignorieren?', 'Nutze das, wenn es sich um erlaubte Mails handelt (z. B. eine Rechnung oder die Löschbestätigung selbst). Neue Mails meldet der Wächter weiterhin.', 'Ignorieren'))) return;
@@ -1211,9 +1384,15 @@ async function viewCase(id) {
 
   const notices = [];
   if (k.bounced) notices.push(h('div', { class: 'notice bad' }, h('b', {}, 'Unzustellbar: '), 'Die letzte Nachricht kam zurück. Prüfe die Kontaktadresse (', h('button', { class: 'link', onClick: () => companyDialog(k.company.id).then(() => {}) }, 'Unternehmen bearbeiten'), ') und sende erneut.'));
-  if (k.overdue) notices.push(h('div', { class: 'notice warn' }, h('b', {}, 'Frist abgelaufen '), `(${fmtDate(k.due_at)}). `,
+  if (isClaim) {
+    notices.push(...claimNotices(k));
+  } else if (k.overdue) notices.push(h('div', { class: 'notice warn' }, h('b', {}, 'Frist abgelaufen '), `(${fmtDate(k.due_at)}). `,
     k.reminder_count ? 'Auch die Nachfrist ist verstrichen – du kannst Beschwerde bei der Aufsichtsbehörde einlegen.' : 'Sende eine Erinnerung mit Nachfrist. Danach kannst du dich bei der Aufsichtsbehörde beschweren.'));
-  if (k.unreviewed) notices.push(h('div', { class: 'notice info' }, h('b', {}, 'Neue Antwort eingegangen. '),
+  if (k.linkedIncident && !isClaim) notices.push(h('div', { class: 'incident-mini' },
+    h('b', {}, '📛 Auskunft zum Datenschutzvorfall'), h('div', { class: 'small' },
+      `Dieses Schreiben fragt gezielt nach dem Vorfall „${k.linkedIncident.title}“: welche Daten betroffen sind, ob Dritte sie erlangt haben und was das Unternehmen unternommen hat. `,
+      h('a', { href: `#/incidents/${k.linkedIncident.id}` }, 'Zur Anspruchsprüfung →'))));
+  if (k.unreviewed && !isClaim) notices.push(h('div', { class: 'notice info' }, h('b', {}, 'Neue Antwort eingegangen. '),
     k.phase === 'access_sent' ? 'Ist die Auskunft vollständig? Dann markiere sie als erhalten und beantrage die Löschung. Eine reine Eingangsbestätigung stoppt die Frist nicht.' : 'Bestätigt das Unternehmen die Löschung? Dann markiere den Vorgang als abgeschlossen.'));
   if (k.phase === 'access_answered' && !k.closed_at) notices.push(h('div', { class: 'notice ok' }, 'Auskunft erhalten. Nächster Schritt: Löschung beantragen.'));
   // Wächter nach der Löschung
@@ -1234,7 +1413,7 @@ async function viewCase(id) {
           h('div', { class: 'small' }, `Löschung bestätigt am ${fmtDate(k.erased_at)}. Schreibt ${k.company.name} dir ab dem ${fmtDate(k.watchSince)} trotzdem, meldet DataWipe das beim nächsten Scan oder Antwort-Abgleich.`,
             reported ? ` Bisher ${reported} Verstoß/Verstöße gemeldet.` : '')))));
   }
-  if (k.incidents?.length) {
+  if (k.incidents?.length && !isClaim && !k.linkedIncident) {
     const last = k.incidents[0];
     notices.push(h('div', { class: 'incident-mini' },
       h('b', {}, `📛 ${k.company.name} hat dir ${k.incidents.length > 1 ? `${k.incidents.length} Datenschutzvorfälle` : 'einen Datenschutzvorfall'} gemeldet`),
@@ -1259,11 +1438,12 @@ async function viewCase(id) {
     h('div', { class: 'card' },
       h('div', { class: 'row' },
         phaseBadge(k.phase, k.closed_at), kindBadge(k.company),
-        k.due_at && ['access_sent', 'erasure_sent'].includes(k.phase) && !k.closed_at ? h('span', {}, 'Frist: ', h('b', {}, fmtDate(k.due_at)), ' ', daysUntil(k.due_at) <= 7 ? deadlineBadge(k) : null) : null,
+        k.due_at && ['access_sent', 'erasure_sent', 'claim_sent'].includes(k.phase) && !k.closed_at ? h('span', {}, 'Frist: ', h('b', {}, fmtDate(k.due_at)), ' ', daysUntil(k.due_at) <= 7 ? deadlineBadge(k) : null) : null,
+        isClaim ? h('span', { class: 'badge claim' }, `Forderung: ${euro(k.claim_amount)}${k.paid_amount != null ? ` · erhalten: ${euro(k.paid_amount)}` : ''}`) : null,
         h('span', { class: 'muted small grow' }, `Postfach: ${k.account_email || '–'} · Kontakt: ${k.company.contact_email || 'fehlt'}`),
         h('button', { class: 'small', onClick: () => companyDialog(k.company.id) }, 'Unternehmen'),
         h('button', { class: 'small', onClick: () => openReport([k.id]) }, 'Nachweis')),
-      h('div', { class: 'stepper' }, stepLabels.map((lbl, i) => h('div', { class: `st ${i < phaseIndex || (i === phaseIndex && k.phase === 'erasure_confirmed') ? 'done' : i === phaseIndex ? 'current' : ''}` }, lbl))),
+      h('div', { class: 'stepper' }, stepLabels.map((lbl, i) => h('div', { class: `st ${i < phaseIndex || (i === phaseIndex && i === lastStep) ? 'done' : i === phaseIndex ? 'current' : ''}` }, lbl))),
       k.closed_at ? h('p', { class: 'small muted' }, `Abgeschlossen am ${fmtDate(k.closed_at)}: ${k.close_reason || ''}`) : null),
     notices,
     h('div', { class: 'timeline' }, k.messages.map((m) => messageCard(k, m))),
@@ -1271,7 +1451,7 @@ async function viewCase(id) {
 }
 
 function messageCard(k, m) {
-  const KIND = { access: 'Auskunftsersuchen (Art. 15)', erasure: 'Löschantrag (Art. 17)', reminder: 'Erinnerung', violation: 'Widerspruch nach Löschung', reply: 'Antwort', bounce: 'Unzustellbar' };
+  const KIND = { access: 'Auskunftsersuchen (Art. 15)', erasure: 'Löschantrag (Art. 17)', reminder: 'Erinnerung', violation: 'Widerspruch nach Löschung', claim: 'Schadensersatzforderung (Art. 82)', reply: 'Antwort', bounce: 'Unzustellbar' };
   if (m.direction === 'out' && ['draft', 'failed'].includes(m.status)) return draftEditor(k, m, KIND[m.kind]);
   if (m.direction === 'out') {
     return h('details', { class: `msg out ${m.status === 'bounced' ? 'bounce' : ''}` },
@@ -1437,6 +1617,7 @@ async function viewSettings() {
   const delay = h('input', { type: 'number', min: 0, max: 300, value: settings.sendDelaySec });
   const remind = h('input', { type: 'number', min: 7, max: 60, value: settings.reminderDays });
   const grace = h('input', { type: 'number', min: 0, max: 60, value: settings.watchGraceDays ?? 7 });
+  const claimDaysInput = h('input', { type: 'number', min: 7, max: 60, value: settings.claimDays ?? 14 });
   p.birthdate = h('input', { type: 'date', value: profile.birthdate || '' });
   p.previousAddresses = h('textarea', { class: 'short', rows: 3, value: profile.previousAddresses || '', placeholder: 'Eine Anschrift pro Zeile, z. B. Altstraße 5, 12345 Altstadt' });
   const wipeInput = h('input', { type: 'text', placeholder: 'ALLES LÖSCHEN' });
@@ -1474,8 +1655,9 @@ async function viewSettings() {
           field('Pause zwischen E-Mails beim Versand (Sekunden)', delay, 'Schützt vor Versandlimits und Spam-Sperren deines Anbieters. Empfohlen: 15–30.'),
           field('Nachfrist in Erinnerungen (Tage)', remind),
           field('Wächter: Karenzzeit nach Löschbestätigung (Tage)', grace, 'Mails in diesen ersten Tagen zählen noch nicht als Verstoß – z. B. bereits geplante Newsletter.'),
+          field('Frist in Schadensersatz-Forderungen (Tage)', claimDaysInput, 'Üblich sind 14 Tage.'),
           h('button', { class: 'primary', onClick: async () => {
-            app.settings = await api('PUT', '/settings', { webLookup: web.checked, sendDelaySec: Number(delay.value), reminderDays: Number(remind.value), watchGraceDays: Number(grace.value) });
+            app.settings = await api('PUT', '/settings', { webLookup: web.checked, sendDelaySec: Number(delay.value), reminderDays: Number(remind.value), watchGraceDays: Number(grace.value), claimDays: Number(claimDaysInput.value) });
             toast('Einstellungen gespeichert', 'ok');
           } }, 'Einstellungen speichern')),
         filingCard(settings, state, filing, field),

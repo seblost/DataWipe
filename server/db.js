@@ -158,6 +158,17 @@ const MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS idx_incidents_company ON incidents(company_id);
   ALTER TABLE accounts ADD COLUMN last_incident_scan_at TEXT;
   `,
+  // v4: Schadensersatz nach Art. 82 DSGVO – Folgen eines Vorfalls und Forderungs-Vorgänge
+  `
+  ALTER TABLE incidents ADD COLUMN consequences TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE incidents ADD COLUMN costs REAL;
+  ALTER TABLE incidents ADD COLUMN consequence_notes TEXT;
+  ALTER TABLE cases ADD COLUMN kind TEXT NOT NULL DEFAULT 'dsgvo';   -- dsgvo | claim
+  ALTER TABLE cases ADD COLUMN incident_id INTEGER REFERENCES incidents(id) ON DELETE SET NULL;
+  ALTER TABLE cases ADD COLUMN claim_amount REAL;
+  ALTER TABLE cases ADD COLUMN paid_amount REAL;
+  CREATE INDEX IF NOT EXISTS idx_cases_incident ON cases(incident_id);
+  `,
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -165,6 +176,7 @@ export const DEFAULT_SETTINGS = {
   sendDelaySec: 15,
   reminderDays: 14,
   watchGraceDays: 7,
+  claimDays: 14,             // Zahlungsfrist in Forderungsschreiben
   fileReplies: false,        // Antworten im Postfach automatisch in Unterordner verschieben
   fileRoot: 'DataWipe',      // Hauptordner dafür
   fileMarkAutoSeen: true,    // automatische Antworten beim Einsortieren als gelesen markieren
