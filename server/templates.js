@@ -5,14 +5,16 @@ import { formatDate } from './dates.js';
  * Datensammler (Auskunfteien, Adresshändler) kennen dich nicht per E-Mail – dort sind Geburtsdatum und
  * frühere Anschriften nötig, damit sie dich überhaupt finden.
  */
-function identityBlock(lang, profile, emails, extended = false) {
+function identityBlock(lang, profile, emails, extended = false, logins = []) {
   const L = lang === 'de'
-    ? { name: 'Name', mails: emails.length > 1 ? 'E-Mail-Adressen' : 'E-Mail-Adresse', addr: 'Anschrift', birth: 'Geburtsdatum', prev: 'Frühere Anschriften' }
-    : { name: 'Name', mails: emails.length > 1 ? 'Email addresses' : 'Email address', addr: 'Postal address', birth: 'Date of birth', prev: 'Previous addresses' };
+    ? { name: 'Name', mails: emails.length > 1 ? 'E-Mail-Adressen' : 'E-Mail-Adresse', addr: 'Anschrift', birth: 'Geburtsdatum', prev: 'Frühere Anschriften', login: 'Benutzername (Kundenkonto)' }
+    : { name: 'Name', mails: emails.length > 1 ? 'Email addresses' : 'Email address', addr: 'Postal address', birth: 'Date of birth', prev: 'Previous addresses', login: 'Username (customer account)' };
   const lines = [];
   if (profile.name) lines.push(`${L.name}: ${profile.name}`);
   if (extended && profile.birthdate) lines.push(`${L.birth}: ${formatDate(`${profile.birthdate}T12:00:00`, lang)}`);
   lines.push(`${L.mails}: ${emails.join(', ')}`);
+  // Login-Name aus dem Passwortmanager, falls er von der E-Mail-Adresse abweicht
+  if (logins?.length) lines.push(`${L.login}: ${logins.join(', ')}`);
   const addr = [profile.street, [profile.zip, profile.city].filter(Boolean).join(' '), profile.country]
     .filter((s) => s && s.trim()).join(', ');
   if (addr && (profile.street || profile.city)) lines.push(`${L.addr}: ${addr}`);
@@ -66,7 +68,7 @@ e) whether and when you notified the supervisory authority (Art. 33 GDPR), inclu
 }
 
 export function accessRequest({ lang = 'de', profile, emails, company, incident = null }) {
-  const ident = identityBlock(lang, profile, emails, company.kind === 'broker');
+  const ident = identityBlock(lang, profile, emails, company.kind === 'broker', company.logins);
   const extra = brokerExtra(company, lang) + incidentExtra(incident, lang);
   if (lang === 'de') {
     return {
@@ -122,7 +124,7 @@ Kind regards${signature(profile)}`,
 
 /** Löschersuchen nach Art. 17 DSGVO (zweite Stufe) */
 export function erasureRequest({ lang = 'de', profile, emails, company, accessSentAt }) {
-  const ident = identityBlock(lang, profile, emails, company.kind === 'broker');
+  const ident = identityBlock(lang, profile, emails, company.kind === 'broker', company.logins);
   if (lang === 'de') {
     const ref = accessSentAt
       ? `bezugnehmend auf mein Auskunftsersuchen vom ${formatDate(accessSentAt, 'de')} fordere ich Sie hiermit auf,`
@@ -217,7 +219,7 @@ const fmtViolations = (violations, lang) => violations
 
 /** Widerspruch, wenn ein Unternehmen nach bestätigter Löschung weiter schreibt (Wächter). */
 export function violationNotice({ lang = 'de', profile, emails, company, erasureSentAt, confirmedAt, violations, newDueAt }) {
-  const ident = identityBlock(lang, profile, emails, company.kind === 'broker');
+  const ident = identityBlock(lang, profile, emails, company.kind === 'broker', company.logins);
   const list = fmtViolations(violations, lang);
   if (lang === 'de') {
     const intro = erasureSentAt
@@ -335,7 +337,7 @@ const euro = (n, lang) => `${Number(n).toLocaleString(lang === 'de' ? 'de-DE' : 
  * Bewusst ohne Bankverbindung: Die teilt man erst mit, wenn das Unternehmen zahlen will.
  */
 export function claimRequest({ lang = 'de', profile, emails, company, incident, typeLabels, amount, days }) {
-  const ident = identityBlock(lang, profile, emails, company.kind === 'broker');
+  const ident = identityBlock(lang, profile, emails, company.kind === 'broker', company.logins);
   const cons = (incident.consequences || []).filter((c) => CONSEQUENCE_TEXT[lang][c]).map((c) => CONSEQUENCE_TEXT[lang][c]);
   const costs = Number(incident.costs) > 0 ? Number(incident.costs) : 0;
   const notes = String(incident.consequence_notes || '').trim();

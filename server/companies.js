@@ -112,15 +112,83 @@ export function listCompanies(store, accountId = null) {
          WHERE v.company_id = c.id AND v.status = 'neu' ${k}) AS violations,
       (SELECT COUNT(*) FROM incidents i WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i}) AS incident_count,
       (SELECT MAX(COALESCE(i.incident_date, i.notified_at)) FROM incidents i
-         WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i}) AS last_incident_at
+         WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i}) AS last_incident_at,
+      (SELECT GROUP_CONCAT(l.account_id) FROM company_links l WHERE l.company_id = c.id) AS link_account_ids,
+      EXISTS (SELECT 1 FROM company_links l WHERE l.company_id = c.id ${acc ? `AND l.account_id = ${acc}` : ''}) AS manual,
+      EXISTS (SELECT 1 FROM company_links l WHERE l.company_id = c.id AND l.source = 'passwortmanager' ${acc ? `AND l.account_id = ${acc}` : ''}) AS has_login
     FROM companies c
     LEFT JOIN senders s ON s.company_id = c.id ${sOn}
     WHERE c.status != 'alias'
     GROUP BY c.id
     ${acc ? `HAVING sender_count > 0 OR EXISTS (SELECT 1 FROM cases k WHERE k.company_id = c.id ${k})
-      OR EXISTS (SELECT 1 FROM incidents i WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i})` : ''}
+      OR EXISTS (SELECT 1 FROM incidents i WHERE i.company_id = c.id AND i.status = 'bestaetigt' ${i})
+      OR EXISTS (SELECT 1 FROM company_links l WHERE l.company_id = c.id AND l.account_id = ${acc})` : ''}
     ORDER BY mail_count DESC, c.name COLLATE NOCASE`);
-  return rows.map((r) => ({ ...parseCompany(r), account_ids: r.account_ids ? String(r.account_ids).split(',').map(Number) : [] }));
+  const ids = (v) => (v ? String(v).split(',').map(Number) : []);
+  return rows.map(({ link_account_ids, ...r }) => ({
+    ...parseCompany(r), account_ids: [...new Set([...ids(r.account_ids), ...ids(link_account_ids)])],
+  }));
+}
+
+/**
+ * Unternehmen von Hand ergänzen – z. B. wenn der Scan es nicht erkannt hat.
+ * Eingabe: Absender-Adresse oder Website. Absender mit Freemail-Adresse (firma@gmx.de) werden
+ * über die vollständige Adresse geführt, damit nicht „GMX“ als Unternehmen entsteht.
+ */
+export function addCompanyManually(store, { input, name = '', accountId = null }) {
+  const raw = String(input || '').trim().toLowerCase().replace(/^mailto:/, '');
+  if (!raw) throw new Error('Bitte die E-Mail-Adresse des Absenders oder die Website des Unternehmens angeben.');
+  const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(raw);
+  const host = isEmail ? raw.split('@')[1] : raw.replace(/^https?:\/\//, '').split(/[/?#]/)[0].replace(/^www\./, '');
+  const domain = baseDomain(host);
+  if (!domain || !domain.includes('.')) throw new Error('Das sieht weder nach einer E-Mail-Adresse noch nach einer Website aus (z. B. info@firma.de oder firma.de).');
+  const cleanName = String(name || '').trim().slice(0, 100);
+
+  return store.tx(() => {
+    let id;
+    if (isFreemail(domain)) {
+      if (!isEmail) throw new Error(`${domain} ist ein E-Mail-Anbieter für Privatleute. Bitte die vollständige Absender-Adresse angeben (z. B. firma@${domain}).`);
+      const key = `address:${raw}`;
+      const row = store.get('SELECT id, name, status FROM companies WHERE key = ?', key);
+      // zusammengeführt? → auf das Zielunternehmen auflösen
+      if (row?.status === 'alias') row.id = Number(row.name.split(':')[1]);
+      id = row?.id ?? Number(store.run(
+        `INSERT INTO companies(key, name, domains, contact_email, contact_source) VALUES(?, ?, '[]', ?, 'manuell')`,
+        key, cleanName || raw.split('@')[0], raw,
+      ).lastInsertRowid);
+      // bisher ausgeblendete Mails dieses Absenders zuordnen
+      store.run('UPDATE senders SET company_id = ? WHERE address = ? AND company_id IS NULL', id, raw);
+    } else {
+      id = ensureCompany(store, domain, cleanName);
+      if (isEmail) store.run('UPDATE senders SET company_id = ? WHERE address = ? AND company_id IS NULL', id, raw);
+    }
+    if (cleanName) store.run('UPDATE companies SET name = ? WHERE id = ?', cleanName, id);
+    store.run("UPDATE companies SET status = 'aktiv' WHERE id = ? AND status = 'ignoriert'", id);
+    if (accountId) store.run('INSERT OR IGNORE INTO company_links(company_id, account_id) VALUES(?, ?)', id, accountId);
+    return id;
+  });
+}
+
+/**
+ * Absendersuche zur Diagnose: Wo steckt ein Absender, und warum fehlt er in der Unternehmensliste?
+ */
+export function searchSenders(store, q, accountId = null) {
+  const term = String(q || '').trim().toLowerCase();
+  if (term.length < 2) return [];
+  const like = `%${term.replace(/[%_]/g, '')}%`;
+  return store.all(`
+    SELECT s.address, s.display_name, s.count, s.last_seen, s.domain, s.account_id, a.email AS account_email,
+      c.id AS company_id, c.name AS company_name, c.status AS company_status
+    FROM senders s JOIN accounts a ON a.id = s.account_id LEFT JOIN companies c ON c.id = s.company_id
+    WHERE (LOWER(s.address) LIKE ? OR LOWER(COALESCE(s.display_name, '')) LIKE ?) ${accountId ? 'AND s.account_id = ?' : ''}
+    ORDER BY s.count DESC LIMIT 15`, like, like, ...(accountId ? [accountId] : [])).map((r) => {
+    let reason;
+    if (!r.company_id) reason = isFreemail(r.domain) ? 'privat' : 'ohne';
+    else if (r.company_status === 'ignoriert') reason = 'ignoriert';
+    else if (r.company_status === 'alias') reason = 'alias';
+    else reason = 'sichtbar';
+    return { ...r, reason, freemail: isFreemail(r.domain) };
+  });
 }
 
 export function companyDetail(store, id) {
@@ -154,6 +222,8 @@ export function mergeCompanies(store, targetId, sourceIds) {
       store.run('UPDATE cases SET company_id = ? WHERE company_id = ?', targetId, sid);
       store.run('UPDATE violations SET company_id = ? WHERE company_id = ?', targetId, sid);
       store.run('UPDATE incidents SET company_id = ? WHERE company_id = ?', targetId, sid);
+      store.run('UPDATE OR IGNORE company_links SET company_id = ? WHERE company_id = ?', targetId, sid);
+      store.run('DELETE FROM company_links WHERE company_id = ?', sid);
       if (!target.contact_email && src.contact_email) {
         store.run('UPDATE companies SET contact_email = ?, contact_source = ?, contact_url = ? WHERE id = ?',
           src.contact_email, src.contact_source, src.contact_url, targetId);
@@ -185,7 +255,7 @@ export function setCompanyContact(store, companyId, email, source = 'manuell', u
     value, value ? source : null, value ? url : null, companyId,
   );
   store.run(
-    `UPDATE messages SET to_addr = ? WHERE status IN ('draft','failed') AND kind IN ('access','erasure')
+    `UPDATE messages SET to_addr = ? WHERE status IN ('draft','failed') AND kind IN ('access','erasure','claim')
      AND case_id IN (SELECT id FROM cases WHERE company_id = ?)`, value, companyId,
   );
 }

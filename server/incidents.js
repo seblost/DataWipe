@@ -1,5 +1,5 @@
 import { baseDomain, isFreemail } from './domains.js';
-import { ensureCompany } from './companies.js';
+import { ensureCompany, addCompanyManually } from './companies.js';
 import { fetchParsed } from './mail/imap.js';
 import { sourceKeyFor } from './watch.js';
 import { formatDate, nowIso } from './dates.js';
@@ -81,15 +81,15 @@ export function getIncident(store, id) {
   return parseRow(store.get('SELECT * FROM incidents WHERE id = ?', id));
 }
 
-function resolveCompany(store, { companyId, domain }) {
+function resolveCompany(store, { companyId, domain }, accountId = null) {
   if (companyId) {
     const c = store.get("SELECT id FROM companies WHERE id = ? AND status != 'alias'", companyId);
     if (!c) throw new Error('Unternehmen nicht gefunden');
     return c.id;
   }
-  const d = baseDomain(String(domain || '').trim().replace(/^https?:\/\//, '').split('/')[0]);
-  if (!d || !d.includes('.')) throw new Error('Bitte ein Unternehmen wählen oder eine Domain angeben (z. B. firma.de)');
-  return ensureCompany(store, d);
+  if (!String(domain || '').trim()) throw new Error('Bitte ein Unternehmen wählen oder eine Website bzw. Absender-Adresse angeben (z. B. firma.de)');
+  // Website oder Absender-Adresse (auch Freemail wie firma@gmx.de) – wie „Unternehmen hinzufügen“
+  return addCompanyManually(store, { input: domain, accountId });
 }
 
 const isoDate = (v) => {
@@ -102,7 +102,7 @@ const isoDate = (v) => {
 /** Vorfall von Hand erfassen */
 export function createIncident(store, input) {
   if (!input.accountId) throw new Error('Bitte links oben ein Postfach wählen – der Vorfall gehört zu dieser Identität.');
-  const companyId = resolveCompany(store, input);
+  const companyId = resolveCompany(store, input, input.accountId);
   const r = store.run(
     `INSERT INTO incidents(account_id, company_id, status, source, title, incident_date, notified_at, data_types, description)
      VALUES(?, ?, 'bestaetigt', 'manuell', ?, ?, ?, ?, ?)`,
@@ -129,7 +129,7 @@ export function updateIncident(store, id, input) {
   if ('notified_at' in input) set('notified_at', isoDate(input.notified_at));
   if ('data_types' in input) set('data_types', JSON.stringify(cleanTypes(input.data_types)));
   if ('description' in input) set('description', String(input.description || '').slice(0, 5000));
-  if (input.companyId || input.domain) set('company_id', resolveCompany(store, input));
+  if (input.companyId || input.domain) set('company_id', resolveCompany(store, input, cur.account_id));
   if ('consequences' in input) set('consequences', JSON.stringify(cleanConsequences(input.consequences)));
   if ('costs' in input) {
     const c = input.costs === '' || input.costs == null ? null : Number(String(input.costs).replace(',', '.'));

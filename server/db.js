@@ -169,6 +169,19 @@ const MIGRATIONS = [
   ALTER TABLE cases ADD COLUMN paid_amount REAL;
   CREATE INDEX IF NOT EXISTS idx_cases_incident ON cases(incident_id);
   `,
+  // v5: Unternehmen von Hand einem Postfach zuordnen (z. B. wenn der Scan es nicht erkannt hat)
+  `
+  CREATE TABLE IF NOT EXISTS company_links (
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    PRIMARY KEY (company_id, account_id)
+  );
+  `,
+  // v6: Import aus dem Passwortmanager – Herkunft der Zuordnung und Login-Name beim Unternehmen
+  `
+  ALTER TABLE company_links ADD COLUMN source TEXT NOT NULL DEFAULT 'manuell';  -- manuell | passwortmanager
+  ALTER TABLE company_links ADD COLUMN login TEXT;
+  `,
 ];
 
 export const DEFAULT_SETTINGS = {
@@ -253,7 +266,7 @@ export class Store {
   /** Entfernt alle Nutzdaten (Konten, Unternehmen, Vorgänge, Einstellungen). */
   wipe() {
     this.tx(() => {
-      for (const t of ['incidents', 'violations', 'messages', 'cases', 'senders', 'companies', 'folder_state', 'accounts', 'settings']) {
+      for (const t of ['company_links', 'incidents', 'violations', 'messages', 'cases', 'senders', 'companies', 'folder_state', 'accounts', 'settings']) {
         this.run(`DELETE FROM ${t}`);
       }
     });

@@ -1,4 +1,6 @@
 // DataWipe – Oberfläche (ohne externe Abhängigkeiten, alles lokal)
+import { parsePasswordExport } from './pwimport.js';
+
 const TOKEN = document.querySelector('meta[name="datawipe-token"]').content;
 const main = document.getElementById('main');
 const app = { settings: {}, profileComplete: false, companies: null, accounts: null };
@@ -201,7 +203,7 @@ function contactCell(c) {
     return h('div', {}, h('div', { class: 'mono' }, c.contact_email), lbl ? h('span', { class: `badge ${cls}` }, lbl) : null, suggestion);
   }
   if (c.webform_url) return h('div', {}, h('span', { class: 'badge info' }, 'Webformular'), suggestion);
-  return h('div', {}, h('span', { class: 'badge bad' }, 'Kontakt fehlt'), suggestion);
+  return h('div', {}, h('span', { class: 'badge missing', title: 'Datenschutz-Adresse noch unbekannt – im Unternehmen oder direkt im Entwurf suchen' }, 'Kontakt fehlt'), suggestion);
 }
 
 /** Status des Wächters nach bestätigter Löschung */
@@ -301,12 +303,16 @@ async function render() {
   const route = routes.find(([re]) => re.test(hash)) || routes[0];
   const params = hash.match(route[0])?.slice(1) || [];
   document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.route === route[1]));
+  // Listen nutzen die volle Breite, Textseiten bleiben gut lesbar schmal
+  main.classList.toggle('wide', ['#/companies', '#/cases', '#/incidents'].includes(hash));
   try {
     if (!app.accounts) await refreshGlobal(); // Postfächer kennen, bevor die Ansicht gefiltert lädt
     const node = await route[2](...params);
     if (seq !== renderSeq) return;
     const scroll = window.scrollY;
+    main.firstChild?.onUnmount?.();
     main.replaceChildren(node);
+    node.onMount?.();
     if (render.keepScroll) window.scrollTo(0, scroll);
     render.keepScroll = false;
   } catch (e) {
@@ -600,79 +606,318 @@ async function viewCompanies() {
   const companies = await api('GET', `/companies${acctQ()}`);
   app.companies = companies;
   for (const id of [...ui.selection]) if (!companies.some((c) => c.id === id)) ui.selection.delete(id);
-  const container = h('div');
   const tbody = h('tbody');
-  const selbar = h('div');
-  const headCheck = h('input', { type: 'checkbox', 'aria-label': 'Alle auswählen' });
-  const search = h('input', { type: 'search', placeholder: 'Suchen …', value: ui.companySearch });
+  const headCheck = h('input', { type: 'checkbox', 'aria-label': 'Alle sichtbaren auswählen' });
+  const search = h('input', { type: 'search', placeholder: 'Unternehmen oder Domain suchen …', value: ui.companySearch });
   const filter = h('select', {}, Object.entries(COMPANY_FILTERS).map(([k, [lbl]]) => h('option', { value: k, selected: k === ui.companyFilter }, lbl)));
+  const resultCount = h('span', { class: 'small muted' });
+  const bar = h('div', { class: 'actionbar' }); // immer sichtbar – Buttons werden erst mit Auswahl aktiv
+  const tableWrap = h('div', { class: 'table-wrap tall' });
+  const rowEls = new Map();
+  let rows = [];
 
   const visible = () => {
     const q = ui.companySearch.toLowerCase();
     return companies.filter(COMPANY_FILTERS[ui.companyFilter][1])
       .filter((c) => !q || c.name.toLowerCase().includes(q) || c.domains.some((d) => d.includes(q)) || (c.top_display_name || '').toLowerCase().includes(q));
   };
+  const selected = () => companies.filter((c) => ui.selection.has(c.id));
 
-  const drawSelbar = () => {
-    const n = ui.selection.size;
-    if (!n) return selbar.replaceChildren();
-    const sel = companies.filter((c) => ui.selection.has(c.id));
+  const drawBar = () => {
+    const sel = selected();
+    const n = sel.length;
     const anyIgnored = sel.some((c) => c.status === 'ignoriert');
-    selbar.replaceChildren(h('div', { class: 'selbar' },
-      h('span', { class: 'count' }, `${n} ausgewählt`),
-      h('button', { class: 'primary', onClick: () => requestAccess(sel) }, '✉ Auskunft anfordern'),
-      app.settings.webLookup ? h('button', { onClick: () => lookupBatch(sel) }, '🔍 Kontakte suchen') : null,
-      h('button', { onClick: () => setStatus(sel, anyIgnored ? 'aktiv' : 'ignoriert') }, anyIgnored ? 'Wieder aktivieren' : 'Ignorieren'),
-      n >= 2 ? h('button', { onClick: () => mergeDialog(sel) }, 'Zusammenführen') : null,
-      h('button', { onClick: () => { ui.selection.clear(); draw(); } }, 'Auswahl aufheben')));
+    bar.replaceChildren(...[
+      h('span', { class: `sel-count ${n ? 'on' : ''}` }, n ? `${n} ausgewählt` : 'Für mehrere auf einmal: Haken setzen'),
+      h('button', { class: 'primary', disabled: !n, onClick: () => requestAccess(sel) }, '✉ Auskunft anfordern'),
+      app.settings.webLookup ? h('button', { disabled: !n, onClick: () => lookupBatch(sel) }, '🔍 Kontakte suchen') : null,
+      h('button', { disabled: !n, onClick: () => setStatus(sel, anyIgnored ? 'aktiv' : 'ignoriert') }, anyIgnored ? 'Wieder aktivieren' : 'Ignorieren'),
+      h('button', { disabled: n < 2, title: n < 2 ? 'Mindestens zwei Unternehmen auswählen' : '', onClick: () => mergeDialog(sel) }, 'Zusammenführen'),
+      n ? h('button', { class: 'link small', onClick: () => { ui.selection.clear(); syncSelection(); } }, 'Auswahl aufheben') : null,
+    ].filter(Boolean));
   };
 
-  const draw = () => {
-    const rows = visible();
+  // Auswahl ändern, ohne die Tabelle neu aufzubauen (sonst springt die Liste nach oben)
+  const syncSelection = () => {
+    for (const [id, tr] of rowEls) {
+      const on = ui.selection.has(id);
+      tr.classList.toggle('selected', on);
+      tr.firstChild.querySelector('input').checked = on;
+    }
     headCheck.checked = rows.length > 0 && rows.every((c) => ui.selection.has(c.id));
     headCheck.indeterminate = !headCheck.checked && rows.some((c) => ui.selection.has(c.id));
+    drawBar();
+  };
+  const toggle = (id, on) => { if (on) ui.selection.add(id); else ui.selection.delete(id); syncSelection(); };
+
+  /** Direkte Aktion je Zeile – ohne Umweg über den Haken */
+  const rowAction = (c) => {
+    const stop = (e) => e.stopPropagation();
+    if (c.open_case_id) return h('a', { class: 'btn small', href: `#/cases/${c.open_case_id}`, onClick: stop }, 'Vorgang öffnen →');
+    if (c.status === 'ignoriert') return h('button', { class: 'small', onClick: (e) => { stop(e); setStatus([c], 'aktiv'); } }, 'Wieder anzeigen');
+    return h('button', { class: 'small soft', onClick: (e) => { stop(e); requestAccess([c]); } }, '✉ Auskunft anfordern');
+  };
+
+  const drawRows = () => {
+    rows = visible();
+    rowEls.clear();
+    resultCount.textContent = rows.length === companies.length ? `${rows.length} Einträge` : `${rows.length} von ${companies.length}`;
     tbody.replaceChildren(...(rows.length ? rows.map((c) => {
       const cb = h('input', { type: 'checkbox', checked: ui.selection.has(c.id), 'aria-label': `${c.name} auswählen`,
-        onClick: (e) => { e.stopPropagation(); e.target.checked ? ui.selection.add(c.id) : ui.selection.delete(c.id); draw(); } });
-      return h('tr', { class: 'clickable', onClick: () => companyDialog(c.id) },
-        h('td', { onClick: (e) => { e.stopPropagation(); if (e.target !== cb) cb.click(); } }, cb),
-        h('td', {}, h('div', {}, h('b', {}, c.name), ' ', c.newsletter ? h('span', { class: 'badge', title: 'Versendet Newsletter' }, 'Newsletter') : null, kindBadge(c), incidentBadge(c)),
+        onClick: (e) => { e.stopPropagation(); toggle(c.id, e.target.checked); } });
+      const tr = h('tr', { class: `clickable ${ui.selection.has(c.id) ? 'selected' : ''}`, onClick: () => companyDialog(c.id) },
+        h('td', { class: 'sel', onClick: (e) => { e.stopPropagation(); if (e.target !== cb) cb.click(); } }, cb),
+        h('td', {}, h('div', { class: 'name-line' }, h('b', {}, c.name), c.newsletter ? h('span', { class: 'badge', title: 'Versendet Newsletter' }, 'Newsletter') : null, kindBadge(c), incidentBadge(c),
+          c.has_login ? h('span', { class: 'badge login', title: 'Du hast dort ein Konto (aus dem Passwortmanager)' }, '🔑 Konto')
+            : c.manual && !c.mail_count ? h('span', { class: 'badge', title: 'Von Hand hinzugefügt' }, '✎ von Hand') : null),
           h('div', { class: 'small muted' }, c.domains.slice(0, 3).join(', ') + (c.domains.length > 3 ? ` +${c.domains.length - 3}` : '')),
           c.account_ids.length && !currentAccount() && multiAccount() ? h('div', { class: 'row acct-row' }, c.account_ids.map((id) => accountTag(id))) : null),
         h('td', { class: 'num' }, c.kind === 'broker' ? h('span', { class: 'muted', title: 'Datensammler schreiben dir meist nicht' }, '–') : c.mail_count),
-        h('td', { class: 'small' }, fmtDate(c.last_seen)),
+        h('td', { class: 'small nowrap' }, fmtDate(c.last_seen)),
         h('td', {}, contactCell(c)),
         h('td', {}, c.last_phase ? h('div', { class: 'row' }, phaseBadge(c.last_phase, !c.open_case_id), watchBadge(c),
           c.open_cases > 1 ? h('span', { class: 'badge', title: 'Getrennte Vorgänge je Postfach' }, `${c.open_cases} Vorgänge`) : null)
-          : c.status === 'ignoriert' ? h('span', { class: 'badge' }, 'Ignoriert') : h('span', { class: 'muted' }, '–')));
-    }) : [h('tr', {}, h('td', { colspan: 6, class: 'empty' }, companies.length ? 'Keine Treffer für diesen Filter.' : 'Noch keine Unternehmen – scanne zuerst ein Postfach.'))]));
-    drawSelbar();
+          : c.status === 'ignoriert' ? h('span', { class: 'badge' }, 'Ignoriert') : h('span', { class: 'muted' }, '–')),
+        h('td', { class: 'act' }, rowAction(c)));
+      rowEls.set(c.id, tr);
+      return tr;
+    }) : [h('tr', {}, h('td', { colspan: 7, class: 'empty' }, companies.length ? 'Keine Treffer für diesen Filter.' : 'Noch keine Unternehmen – scanne zuerst ein Postfach.'))]));
+    syncSelection();
   };
 
   headCheck.addEventListener('click', () => {
-    const rows = visible();
     if (headCheck.checked) rows.forEach((c) => ui.selection.add(c.id)); else rows.forEach((c) => ui.selection.delete(c.id));
-    draw();
+    syncSelection();
   });
-  search.addEventListener('input', () => { ui.companySearch = search.value; draw(); });
-  filter.addEventListener('change', () => { ui.companyFilter = filter.value; draw(); });
+  const resetScroll = () => { tableWrap.scrollTop = 0; ui.companyScroll = 0; };
+  search.addEventListener('input', () => { ui.companySearch = search.value; drawRows(); resetScroll(); });
+  filter.addEventListener('change', () => { ui.companyFilter = filter.value; drawRows(); resetScroll(); });
+  // Scrollposition merken – nach Aktionen (Ignorieren, Dialog speichern …) geht es an derselben Stelle weiter
+  tableWrap.addEventListener('scroll', () => { ui.companyScroll = tableWrap.scrollTop; });
 
-  container.append(
+  tableWrap.append(h('table', { class: 'companies' },
+    h('thead', {}, h('tr', {}, h('th', { class: 'sel' }, headCheck), h('th', {}, 'Unternehmen'), h('th', { class: 'num' }, 'Mails'), h('th', {}, 'Zuletzt'),
+      h('th', {}, 'Datenschutz-Kontakt'), h('th', {}, 'Status'), h('th', { class: 'act' }, 'Aktion'))),
+    tbody));
+
+  const container = h('div', {},
     pageHead(['Unternehmen ', scopeChip()], (() => {
       const n = companies.filter((c) => c.status === 'aktiv' && c.kind !== 'broker').length;
       const a = accountById(currentAccount());
       return a ? `${n} Unternehmen haben an ${a.email} geschrieben – sie kennen also mindestens diese Adresse.`
         : `${n} Unternehmen haben dir geschrieben – sie kennen also mindestens eine deiner Adressen.`;
     })(),
+      h('button', { class: 'primary', onClick: () => addCompanyDialog() }, '＋ Unternehmen hinzufügen'),
+      h('button', { onClick: () => passwordImportDialog() }, '🔑 Aus Passwortmanager'),
       h('a', { class: 'btn', href: '#/brokers' }, '🗂 Datensammler')),
-    h('div', { class: 'toolbar' }, search, filter,
-      h('span', { class: 'muted small' }, 'Tipp: Wähle Unternehmen aus, deren Dienste du nicht mehr nutzt.')),
-    h('div', { class: 'table-wrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, headCheck), h('th', {}, 'Unternehmen'), h('th', { class: 'num' }, 'Mails'), h('th', {}, 'Zuletzt'), h('th', {}, 'Datenschutz-Kontakt'), h('th', {}, 'Status'))),
-      tbody)),
-    selbar);
-  draw();
+    h('div', { class: 'toolbar' }, search, filter, resultCount),
+    bar,
+    tableWrap);
+  drawRows();
+  // nach dem Einhängen in die Seite (render ruft onMount) die gemerkte Position wiederherstellen
+  container.onMount = () => { tableWrap.scrollTop = ui.companyScroll || 0; };
+  // vor dem Austausch der Seite die aktuelle Position sichern (Scroll-Events allein reichen nicht immer)
+  container.onUnmount = () => { ui.companyScroll = tableWrap.scrollTop; };
   return container;
+}
+
+/**
+ * Unternehmen von Hand ergänzen. Die Absendersuche zeigt dabei, ob und warum ein Absender
+ * bisher fehlt (ignoriert, Privatadresse, noch nicht gescannt).
+ */
+function addCompanyDialog(prefill = '') {
+  const acc = accountById(currentAccount());
+  if (!acc && multiAccount()) return toast('Bitte links oben das Postfach wählen, an das das Unternehmen geschrieben hat.', 'bad');
+  const input = h('input', { type: 'text', value: prefill, placeholder: 'info@firma.de oder firma.de', autocomplete: 'off' });
+  const name = h('input', { type: 'text', placeholder: 'z. B. Firma GmbH (optional)' });
+  const results = h('div', { class: 'sender-results' });
+  const REASON = {
+    sichtbar: ['In der Liste', 'ok'], ignoriert: ['Ausgeblendet (ignoriert)', 'warn'],
+    privat: ['Privatadresse – ausgeblendet', 'warn'], ohne: ['Keinem Unternehmen zugeordnet', 'warn'], alias: ['Zusammengeführt', ''],
+  };
+  let timer = null;
+  let closeDialog = () => {};
+
+  const search = async () => {
+    const q = input.value.trim().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
+    if (q.length < 3) return results.replaceChildren();
+    const { results: list, lastScanAt } = await api('GET', `/senders/search?q=${encodeURIComponent(q)}${acctQ('&')}`);
+    if (!list.length) {
+      return results.replaceChildren(h('div', { class: 'notice warn small' },
+        h('b', {}, `Kein Absender mit „${q}“ im Scan von ${acc?.email || 'diesem Postfach'}. `), 'Mögliche Gründe:',
+        h('ul', {},
+          h('li', {}, `Die Mail kam nach dem letzten Scan (${lastScanAt ? fmtDateTime(lastScanAt) : 'noch nie gescannt'}) → `, h('a', { href: '#/accounts', onClick: () => closeDialog() }, 'Postfächer → Neue Mails scannen')),
+          h('li', {}, 'Sie liegt in einem Ordner, der nicht gescannt wird, z. B. Spam → unter Postfächer „Ordner“ auswählen.'),
+          h('li', {}, 'Sie kam an ein anderes Postfach → links oben wechseln.')),
+        'Du kannst das Unternehmen trotzdem direkt hinzufügen.'));
+    }
+    results.replaceChildren(h('p', { class: 'small muted' }, 'Gefundene Absender:'), ...list.map((r) => {
+      const [lbl, cls] = REASON[r.reason] || ['', ''];
+      let action = null;
+      if (r.reason === 'sichtbar') action = h('button', { class: 'small', onClick: () => { closeDialog(); companyDialog(r.company_id); } }, 'Öffnen');
+      if (r.reason === 'ignoriert') action = h('button', { class: 'small primary', onClick: async () => {
+        await api('POST', '/companies/status', { ids: [r.company_id], status: 'aktiv' });
+        toast(`${r.company_name} wird wieder angezeigt`, 'ok'); closeDialog(); rerender();
+      } }, 'Wieder anzeigen');
+      if (r.reason === 'privat' || r.reason === 'ohne') action = h('button', { class: 'small primary', onClick: () => {
+        input.value = r.address; if (!name.value && r.display_name) name.value = r.display_name;
+        toast('Übernommen – mit „Hinzufügen“ speichern');
+      } }, 'Übernehmen');
+      return h('div', { class: 'cand' },
+        h('div', {}, h('div', {}, h('span', { class: 'mono' }, r.address), r.display_name ? h('span', { class: 'muted' }, ` · ${r.display_name}`) : null),
+          h('div', { class: 'src' }, `${r.count} Mail(s), zuletzt ${fmtDate(r.last_seen)}`, r.company_name && r.reason !== 'privat' ? ` · Unternehmen: ${r.company_name}` : '', ' ',
+            h('span', { class: `badge ${cls}` }, lbl))),
+        action);
+    }));
+  };
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 300); });
+
+  const m = modal({
+    title: 'Unternehmen hinzufügen',
+    wide: true,
+    body: [
+      h('p', { class: 'small muted' }, 'Fehlt ein Unternehmen, obwohl es dir geschrieben hat? Gib seine Absender-Adresse aus der Mail oder seine Website ein. ',
+        multiAccount() ? ['Es wird dem Postfach ', h('b', { class: 'mono' }, acc.email), ' zugeordnet.'] : null),
+      h('div', { class: 'grid grid-2' },
+        h('div', { class: 'field' }, h('label', {}, 'Absender-Adresse oder Website'), input,
+          h('div', { class: 'hint' }, 'Absender mit Privat-Anbietern (z. B. firma@gmx.de) bitte mit vollständiger Adresse.')),
+        h('div', { class: 'field' }, h('label', {}, 'Name des Unternehmens'), name)),
+      results,
+    ],
+    actions: [{ label: 'Hinzufügen', primary: true, onClick: async (close) => {
+      const c = await api('POST', '/companies', { input: input.value, name: name.value, accountId: currentAccount() });
+      toast(`${c.name} hinzugefügt`, 'ok');
+      close();
+      await rerender();
+      companyDialog(c.id);
+    } }],
+  });
+  closeDialog = m.close;
+  if (prefill) search();
+}
+
+/**
+ * Import aus Bitwarden & Co.: Die Exportdatei wird nur im Browser gelesen. An den lokalen
+ * DataWipe-Server gehen nur Name, Website und Benutzername – nie Passwörter.
+ */
+function passwordImportDialog() {
+  if (!(app.accounts || []).length) return toast('Bitte zuerst ein Postfach einrichten – jedes Konto wird einem Postfach (Identität) zugeordnet.', 'bad');
+  const body = h('div');
+  let state = null; // { items, total, skipped, format }
+
+  const STATUS = (it) => {
+    if (it.provider) return ['E-Mail-Anbieter', 'warn', 'Dein Postfach-Anbieter – eine Löschung beträfe dein E-Mail-Konto selbst.'];
+    if (it.alreadyThere) return ['Schon in der Liste', 'ok', 'Das Unternehmen steht bereits in diesem Postfach. Beim Import wird nur der Benutzername ergänzt.'];
+    if (it.existingStatus === 'ignoriert') return ['Ausgeblendet', 'warn', 'Du hattest es ignoriert – der Import holt es zurück.'];
+    if (it.existingId) return ['Bekannt (anderes Postfach)', 'info', 'Das Unternehmen ist bekannt, aber noch nicht in diesem Postfach.'];
+    return ['Neu', 'info', 'Taucht bisher nicht auf – vermutlich schreibt es dir keine Mails.'];
+  };
+
+  const stepFile = () => {
+    const file = h('input', { type: 'file', accept: '.json,.csv,application/json,text/csv' });
+    const err = h('div');
+    file.addEventListener('change', async () => {
+      const f = file.files?.[0];
+      if (!f) return;
+      err.replaceChildren(h('p', { class: 'muted' }, 'Lese Datei …'));
+      try {
+        if (f.size > 30 * 1024 * 1024) throw new Error('Die Datei ist ungewöhnlich groß (> 30 MB).');
+        const { entries, format } = parsePasswordExport(await f.text(), f.name);
+        file.value = ''; // Dateiinhalt nicht länger festhalten
+        if (!entries.length) throw new Error('Keine Login-Einträge gefunden.');
+        const r = await api('POST', '/import/preview', { entries, accountId: currentAccount() });
+        state = { ...r, format };
+        stepPreview();
+      } catch (e) {
+        err.replaceChildren(h('div', { class: 'notice bad small' }, e.message));
+      }
+    });
+    body.replaceChildren(
+      h('p', {}, 'Viele Unternehmen haben deine Daten, schreiben dir aber nie. Dein Passwortmanager kennt sie trotzdem – jedes Konto dort ist ein Unternehmen mit deinen Daten.'),
+      h('div', { class: 'grid grid-2' },
+        h('div', { class: 'card flat' },
+          h('h3', {}, 'So exportierst du aus Bitwarden'),
+          h('ol', { class: 'small' },
+            h('li', {}, 'Bitwarden-Webtresor oder Desktop-App öffnen'),
+            h('li', {}, h('b', {}, 'Werkzeuge → Tresor exportieren'), ' (Desktop: Datei → Tresor exportieren)'),
+            h('li', {}, 'Format ', h('b', {}, '.json'), ' oder ', h('b', {}, '.csv'), ' wählen – ', h('b', {}, 'nicht'), ' „verschlüsselt“'),
+            h('li', {}, 'Datei hier auswählen')),
+          h('p', { class: 'small muted' }, 'Auch CSV-Exporte aus Chrome, Firefox, 1Password oder KeePass funktionieren (Spalten für Website und Benutzername).')),
+        h('div', { class: 'card flat privacy' },
+          h('h3', {}, '🔒 Was mit der Datei passiert'),
+          h('ul', { class: 'small' },
+            h('li', {}, 'Sie wird ', h('b', {}, 'nur in diesem Browser'), ' gelesen.'),
+            h('li', {}, 'Übernommen werden nur ', h('b', {}, 'Name, Website und Benutzername'), '.'),
+            h('li', {}, h('b', {}, 'Passwörter, Notizen und 2FA-Codes'), ' werden nie gelesen, gespeichert oder übertragen.')),
+          h('p', { class: 'small warn-text' }, '⚠ Die Exportdatei enthält alle Passwörter im Klartext. Lösche sie nach dem Import (auch aus dem Papierkorb).'))),
+      h('div', { class: 'field' }, h('label', {}, 'Exportdatei (.json oder .csv)'), file),
+      err);
+  };
+
+  const stepPreview = () => {
+    const { items, total, skipped, format } = state;
+    const search = h('input', { type: 'search', placeholder: 'Filtern …' });
+    const tbody = h('tbody');
+    const count = h('b');
+    const updateCount = () => { count.textContent = `${items.filter((i) => i.selected).length} ausgewählt`; };
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const rows = items.filter((i) => !q || i.name.toLowerCase().includes(q) || i.domains.some((d) => d.includes(q)));
+      tbody.replaceChildren(...rows.map((it) => {
+        const [lbl, cls, tip] = STATUS(it);
+        const cb = h('input', { type: 'checkbox', checked: it.selected, 'aria-label': `${it.name} importieren`, onChange: (e) => { it.selected = e.target.checked; updateCount(); } });
+        const acc = multiAccount() ? h('select', { class: 'small-select', onChange: (e) => { it.accountId = Number(e.target.value); } },
+          app.accounts.map((a) => h('option', { value: String(a.id), selected: a.id === it.accountId }, a.email))) : null;
+        return h('tr', {},
+          h('td', { onClick: (e) => { if (e.target !== cb) cb.click(); } }, cb),
+          h('td', {}, h('b', {}, it.name), h('div', { class: 'small muted' }, it.domains.slice(0, 3).join(', ') + (it.domains.length > 3 ? ` +${it.domains.length - 3}` : ''))),
+          h('td', { class: 'small mono' }, it.logins.slice(0, 2).join(', ') + (it.logins.length > 2 ? ` +${it.logins.length - 2}` : '')),
+          h('td', {}, h('span', { class: `badge ${cls}`, title: tip }, lbl)),
+          multiAccount() ? h('td', {}, acc, it.accountMatched ? h('div', { class: 'small ok-text' }, '✓ passt zum Login') : null) : null);
+      }));
+      updateCount();
+    };
+    search.addEventListener('input', draw);
+    const setAll = (fn) => { items.forEach((i) => { i.selected = fn(i); }); draw(); };
+    body.replaceChildren(
+      h('div', { class: 'notice ok small' }, `${total} Einträge aus ${format} gelesen → ${items.length} Unternehmen erkannt`,
+        skipped ? ` · ${skipped} übersprungen (Apps, lokale Adressen, ohne Website)` : '', '. Passwörter wurden nicht übernommen.'),
+      h('div', { class: 'toolbar' }, search,
+        h('button', { class: 'small', onClick: () => setAll((i) => !i.provider && !i.alreadyThere) }, 'Alle neuen'),
+        h('button', { class: 'small', onClick: () => setAll(() => true) }, 'Alle'),
+        h('button', { class: 'small', onClick: () => setAll(() => false) }, 'Keine'),
+        h('span', { class: 'grow' }), count),
+      h('div', { class: 'table-wrap import-table' }, h('table', { class: 'small' },
+        h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Unternehmen'), h('th', {}, 'Login'), h('th', {}, 'Status'), multiAccount() ? h('th', {}, 'Postfach (Identität)') : null)),
+        tbody)),
+      multiAccount() ? h('p', { class: 'small muted' }, 'Ist der Login eine deiner Postfach-Adressen, ist dieses Postfach vorgewählt. Sonst das links oben gewählte – prüfe die Zuordnung, denn Anfragen gehen später von diesem Postfach aus.') : null);
+    draw();
+  };
+
+  stepFile();
+  modal({
+    title: '🔑 Konten aus dem Passwortmanager übernehmen',
+    wide: true,
+    body,
+    actions: [{ label: 'Importieren', primary: true, onClick: async (close) => {
+      if (!state) return toast('Bitte zuerst eine Exportdatei auswählen', 'bad');
+      const chosen = state.items.filter((i) => i.selected);
+      if (!chosen.length) return toast('Nichts ausgewählt', 'bad');
+      const r = await api('POST', '/import/commit', {
+        items: chosen.map((i) => ({ domain: i.domains[0], name: i.name, accountId: i.accountId, logins: i.logins })),
+      });
+      close();
+      ui.companyFilter = 'aktiv';
+      await rerender();
+      modal({
+        title: 'Import abgeschlossen',
+        body: [h('p', {}, `${r.linked} Unternehmen übernommen, davon ${r.created} neu.`),
+          h('p', {}, 'Sie stehen jetzt mit „🔑 Konto“ in der Unternehmensliste – du kannst dort Auskunft oder Löschung anfordern.'),
+          h('div', { class: 'notice warn' }, h('b', {}, '⚠ Lösche jetzt die Exportdatei'), ' (und leere den Papierkorb). Sie enthält alle deine Passwörter im Klartext.')],
+        actions: [{ label: 'OK', primary: true, onClick: (c) => c() }],
+      });
+    } }],
+  });
 }
 
 async function setStatus(sel, status) {
@@ -883,8 +1128,8 @@ async function incidentForm(existing, { companyId = null, companyName = '', conf
     h('option', { value: '' }, '– Unternehmen wählen –'),
     companies.map((c) => h('option', { value: String(c.id), selected: c.id === preset }, `${c.name} (${c.domains[0] || ''})`)),
     preset && !companies.some((c) => c.id === preset) ? h('option', { value: String(preset), selected: true }, existing?.company_name || companyName) : null,
-    h('option', { value: 'new' }, '＋ Anderes Unternehmen (Domain eingeben) …'));
-  const domain = h('input', { type: 'text', placeholder: 'z. B. firma.de', hidden: true });
+    h('option', { value: 'new' }, '＋ Anderes Unternehmen (Absender-Adresse oder Website) …'));
+  const domain = h('input', { type: 'text', placeholder: 'info@firma.de oder firma.de', hidden: true });
   companySel.addEventListener('change', () => { domain.hidden = companySel.value !== 'new'; if (!domain.hidden) domain.focus(); });
   const title = h('input', { type: 'text', value: existing?.title || '', placeholder: 'z. B. Hackerangriff auf Kundendatenbank' });
   const toDate = (iso) => (iso ? new Date(iso).toISOString().slice(0, 10) : '');
@@ -924,7 +1169,7 @@ async function incidentForm(existing, { companyId = null, companyName = '', conf
           data_types: [...chosen], description: desc.value,
           ...(companySel.value === 'new' ? { domain: domain.value } : companySel.value ? { companyId: Number(companySel.value) } : {}),
         };
-        if (!existing && !body.companyId && !body.domain) return toast('Bitte ein Unternehmen wählen oder eine Domain angeben', 'bad');
+        if (!existing && !body.companyId && !body.domain) return toast('Bitte ein Unternehmen wählen oder Absender-Adresse bzw. Website angeben', 'bad');
         if (existing) await api('PATCH', `/incidents/${existing.id}`, { ...body, ...(confirm ? { status: 'bestaetigt' } : {}) });
         else await api('POST', '/incidents', { ...body, accountId: currentAccount() });
         toast(confirm ? 'In die Zeitleiste übernommen' : 'Gespeichert', 'ok');
@@ -1483,6 +1728,71 @@ function messageCard(k, m) {
         h('button', { class: 'small', onClick: () => copyText(m.body || '') }, 'Text kopieren'))));
 }
 
+/**
+ * Datenschutz-Adresse direkt im Entwurf finden: Vorschläge (Antwort, Liste, geraten) und Web-Suche
+ * auf der Website des Unternehmens. „Übernehmen“ speichert die Adresse als Kontakt des Unternehmens
+ * und trägt sie in alle offenen Entwürfe ein.
+ */
+function contactFinder(k, toInput, saveDraft) {
+  const c = k.company;
+  const domain = c.domains?.[0];
+  const missing = !toInput.value.trim();
+  const box = h('div', { class: `contact-finder ${missing ? 'missing' : ''}` });
+  const list = h('div');
+
+  const apply = async (email, source, url = null) => {
+    toInput.value = email;
+    await saveDraft();
+    await api('PATCH', `/companies/${c.id}`, { contact_email: email, contact_source: source, contact_url: url });
+    toast(`${email} als Datenschutz-Kontakt von ${c.name} übernommen`, 'ok');
+    rerender();
+  };
+  const SRC = { web: 'Web-Suche', heuristik: 'Geraten – nicht geprüft', antwort: 'Aus einer Antwort', liste: 'Aus der Liste' };
+  const cand = (x) => h('div', { class: 'cand' },
+    h('div', {}, h('div', { class: 'mono' }, x.email), h('div', { class: 'src' }, x.url ? h('a', { href: x.url, target: '_blank', rel: 'noopener noreferrer' }, x.label || SRC[x.source]) : (x.label || SRC[x.source]))),
+    h('button', { class: `small ${x.source === 'web' || x.source === 'antwort' ? 'primary' : ''}`, onClick: () => apply(x.email, x.source, x.url) }, 'Übernehmen'));
+
+  // sofort verfügbare Vorschläge
+  const quick = [];
+  if (c.contact_suggestion) quick.push({ email: c.contact_suggestion, source: 'antwort' });
+  if (domain) for (const l of k.language === 'de' ? ['datenschutz', 'privacy'] : ['privacy', 'datenschutz']) quick.push({ email: `${l}@${domain}`, source: 'heuristik' });
+
+  const runLookup = async (btn) => {
+    btn.disabled = true;
+    list.replaceChildren(h('p', { class: 'small muted' }, `Durchsuche öffentliche Seiten von ${domain} …`));
+    try {
+      const r = await api('POST', `/companies/${c.id}/lookup`);
+      list.replaceChildren(
+        h('p', { class: 'small muted' }, r.candidates.length
+          ? `Gefunden auf ${r.pages.length} Seite(n) – die oberste ist am wahrscheinlichsten:`
+          : r.errors.length
+            ? `Die Website ${domain} war nicht erreichbar${/HTTP \d+/.test(r.errors[0]) ? ` (${r.errors[0].match(/HTTP \d+/)[0]})` : ''}. Prüfe die Adresse in der Mail oder nimm einen Vorschlag.`
+            : 'Auf der Website nichts Eindeutiges gefunden. Schau in die Datenschutzerklärung oder nimm einen Vorschlag.'),
+        ...r.candidates.slice(0, 5).map(cand),
+        ...(r.candidates.length ? [] : quick.map(cand)));
+    } catch (e) {
+      list.replaceChildren(h('div', { class: 'notice bad small' }, e.message));
+    }
+    btn.disabled = false;
+  };
+
+  const open = () => {
+    box.replaceChildren(...[
+      h('div', { class: 'row' },
+        missing ? h('b', { class: 'small grow' }, 'Datenschutz-Adresse fehlt') : h('span', { class: 'small grow muted' }, 'Andere Adresse suchen'),
+        domain && app.settings.webLookup
+          ? h('button', { class: 'small primary', onClick: (e) => runLookup(e.currentTarget) }, `🔍 Auf ${domain} suchen`)
+          : null),
+      !domain ? h('p', { class: 'small muted' }, 'Für dieses Unternehmen ist keine Website bekannt – trag die Adresse aus der Mail oder der Datenschutzerklärung von Hand ein.') : null,
+      domain && !app.settings.webLookup ? h('p', { class: 'small muted' }, 'Web-Suche ist in den Einstellungen ausgeschaltet. Vorschläge:') : null,
+      list].filter(Boolean));
+    list.replaceChildren(...quick.map(cand));
+  };
+  if (missing) open();
+  else box.append(h('button', { class: 'link small', onClick: open }, '🔍 Andere Datenschutz-Adresse suchen'));
+  return box;
+}
+
 function draftEditor(k, m, kindLabel) {
   const to = h('input', { type: 'email', value: m.to_addr || '', placeholder: 'datenschutz@…' });
   const subject = h('input', { type: 'text', value: m.subject || '' });
@@ -1520,7 +1830,7 @@ function draftEditor(k, m, kindLabel) {
     h('div', { class: 'msg-body' },
       m.error ? h('div', { class: 'notice bad small' }, m.error) : null,
       h('div', { class: 'grid grid-2' },
-        h('div', { class: 'field' }, h('label', {}, 'An'), to),
+        h('div', { class: 'field' }, h('label', {}, 'An'), to, contactFinder(k, to, save)),
         h('div', { class: 'field' }, h('label', {}, 'Betreff'), subject)),
       h('div', { class: 'field' }, h('label', {}, 'Text'), body),
       h('div', { class: 'row' },

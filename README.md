@@ -138,6 +138,7 @@ Mails sind als Belege bereits eingefügt.
 | ✉️ **Musterschreiben DE/EN** | Auskunft, Löschung, Erinnerung mit Nachfrist, Widerspruch und Beschwerde. Jeder Text bleibt editierbar. |
 | ⏰ **Fristen & Erinnerungen** | Monatsfrist nach Art. 12 Abs. 3, Nachfrist (Standard 14 Tage), Übersicht über überfällige Vorgänge. |
 | 🔁 **Antwort-Abgleich** | Antworten und Rückläufer werden automatisch zugeordnet und auf Wunsch in eigene Postfach-Ordner einsortiert. |
+| 🔑 **Import aus dem Passwortmanager** | Findet Firmen, die dir nie schreiben: Konten aus Bitwarden oder anderen CSV-Exporten übernehmen. Passwörter werden dabei nie gelesen oder übertragen. |
 | 🗂️ **Datensammler** | Auskunfteien und Adresshändler direkt anschreiben. Geburtsdatum und frühere Anschriften gehen nur an sie. |
 | 👁️ **Wächter** | Erkennt Mails von Unternehmen, die deine Löschung bereits bestätigt haben. |
 | ⚖️ **Schadensersatz prüfen** | Ordnet einen Vorfall in die Rechtsprechung zu Art. 82 DSGVO ein und schlägt einen Orientierungsbetrag vor. Dazu kommen Verjährungsfrist, Spam-Indiz, eine Auskunft zum Vorfall und ein Forderungsschreiben mit Frist. Keine Rechtsberatung. |

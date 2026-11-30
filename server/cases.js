@@ -4,6 +4,7 @@ import { languageFor } from './domains.js';
 import { accessRequest, erasureRequest, reminderRequest, violationNotice, complaintText, claimRequest } from './templates.js';
 import { addDaysDeadline, isPast, nowIso } from './dates.js';
 import { DATA_TYPES, getIncident } from './incidents.js';
+import { loginsFor } from './importer.js';
 
 const AUTHORITIES = JSON.parse(
   fs.readFileSync(new URL('./data/authorities.json', import.meta.url), 'utf8'),
@@ -50,15 +51,20 @@ export function identityEmails(store, companyId, accountId) {
 
 /** Postfächer, an die das Unternehmen geschrieben hat (meiste Mails zuerst). */
 function accountsForCompany(store, companyId) {
-  return store.all(
+  const fromSenders = store.all(
     `SELECT s.account_id, SUM(s.count) AS n FROM senders s JOIN accounts a ON a.id = s.account_id
      WHERE s.company_id = ? GROUP BY s.account_id ORDER BY n DESC`, companyId,
   ).map((r) => r.account_id);
+  // von Hand zugeordnete Postfächer (Unternehmen hinzufügen)
+  const linked = store.all('SELECT account_id FROM company_links WHERE company_id = ?', companyId).map((r) => r.account_id);
+  return [...new Set([...fromSenders, ...linked])];
 }
 
-function render(store, kind, caseRow, company, extra = {}) {
+function render(store, kind, caseRow, companyRow, extra = {}) {
   const profile = store.profile();
-  const emails = identityEmails(store, company.id, caseRow.account_id);
+  const emails = identityEmails(store, companyRow.id, caseRow.account_id);
+  // Benutzername(n) aus dem Passwortmanager helfen dem Unternehmen, das Konto zu finden
+  const company = { ...companyRow, logins: loginsFor(store, companyRow.id, caseRow.account_id, emails) };
   const lang = extra.lang || caseRow.language;
   const incident = caseRow.incident_id ? getIncident(store, caseRow.incident_id) : null;
   if (kind === 'access') return accessRequest({ lang, profile, emails, company, incident });

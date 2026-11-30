@@ -165,7 +165,9 @@ test('Normale Unternehmen bekommen kein Geburtsdatum', () => {
 
 test('Migration: bestehende Datenbank ohne neue Spalten wird aktualisiert', () => {
   const store = new Store(':memory:');
-  assert.equal(store.get('PRAGMA user_version').user_version, 4);
+  assert.equal(store.get('PRAGMA user_version').user_version, 6);
+  assert.ok(store.all('PRAGMA table_info(company_links)').some((c) => c.name === 'login'));
+  assert.ok(store.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'company_links'"));
   assert.ok(store.all('PRAGMA table_info(cases)').some((c) => c.name === 'claim_amount'));
   assert.ok(store.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'incidents'"));
   const cols = store.all('PRAGMA table_info(companies)').map((c) => c.name);

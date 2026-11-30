@@ -40,6 +40,44 @@ Unternehmen, Anfragen, Fristen, Wächter und Export gelten dann nur für dieses 
   Forderst du dort Auskunft an, legt DataWipe je Postfach mit Mails eine eigene Anfrage an.
 - An **Datensammler** fragst du immer aus einem gewählten Postfach an, weil sie dir nie geschrieben haben.
 
+## Unternehmen fehlt in der Liste
+
+Hat dir ein Unternehmen geschrieben, steht aber nicht in der Liste? Unter **Unternehmen → „＋ Unternehmen
+hinzufügen“** gibst du die Absender-Adresse aus der Mail oder die Website ein. Schon beim Tippen sucht
+DataWipe in deinem Scan und zeigt, woran es liegt:
+
+- **Ausgeblendet (ignoriert):** Mit „Wieder anzeigen“ holst du das Unternehmen zurück.
+- **Privatadresse:** Absender mit Freemail-Adressen wie `firma@gmx.de` blendet DataWipe aus, weil es meist
+  Privatleute sind. Mit „Übernehmen“ wird daraus ein Unternehmen, und die bisherigen Mails werden
+  zugeordnet.
+- **Nicht gefunden:** Die Mail kam nach dem letzten Scan („Neue Mails scannen“), liegt in einem nicht
+  gescannten Ordner wie Spam (unter Postfächer → „Ordner“) oder ging an ein anderes Postfach.
+
+Du kannst das Unternehmen in jedem Fall direkt hinzufügen. Es wird dem gewählten Postfach zugeordnet und ist
+mit „✎ von Hand“ markiert. Dasselbe geht beim Erfassen eines Datenschutzvorfalls über
+„Anderes Unternehmen“.
+
+## Konten aus dem Passwortmanager übernehmen
+
+Viele Unternehmen haben deine Daten, schreiben dir aber nie, zum Beispiel Kundenportale, Versicherungen oder
+Shops ohne Newsletter. Dein Passwortmanager kennt sie trotzdem. Unter **Unternehmen →
+„🔑 Aus Passwortmanager“** übernimmst du sie:
+
+1. In Bitwarden: **Werkzeuge → Tresor exportieren**, Format **.json** oder **.csv**, **nicht** „verschlüsselt“.
+   CSV-Exporte aus Chrome, Firefox, 1Password oder KeePass funktionieren ebenfalls.
+2. Datei auswählen. Sie wird **nur im Browser** gelesen. Übernommen werden nur Name, Website und
+   Benutzername. **Passwörter, Notizen und 2FA-Codes werden nie gelesen, gespeichert oder übertragen.**
+3. In der Vorschau sind die Einträge nach Unternehmen gruppiert. Apps, Router und lokale Adressen werden
+   übersprungen.
+   - Ist der Login eine deiner Postfach-Adressen, ist dieses Postfach vorgewählt.
+   - Schon vorhandene Unternehmen und dein E-Mail-Anbieter sind nicht vorausgewählt, denn eine Löschung
+     beim Anbieter beträfe dein Postfach selbst.
+4. Nach dem Import stehen die Unternehmen mit **„🔑 Konto“** in der Liste. Weicht dein Benutzername von der
+   E-Mail-Adresse ab (z. B. eine Kundennummer), nennt das Auskunftsschreiben ihn zur Identifikation.
+
+> ⚠ Die Exportdatei enthält alle Passwörter im Klartext. **Lösche sie nach dem Import** und leere den
+> Papierkorb.
+
 ## Unternehmen mit Webformular
 
 Manche Unternehmen akzeptieren Anfragen nur über ein **Webformular** (z. B. Google, Apple, Microsoft). Dann

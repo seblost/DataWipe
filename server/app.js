@@ -10,9 +10,12 @@ import {
   DATA_TYPES, listIncidents, createIncident, updateIncident, deleteIncident, getIncident, incidentsCsv, incidentsReport,
   CONSEQUENCES, assessClaim, spamTrend,
 } from './incidents.js';
-import { listCompanies, companyDetail, mergeCompanies, setCompanyContact, accountFilter } from './companies.js';
+import {
+  listCompanies, companyDetail, mergeCompanies, setCompanyContact, accountFilter, addCompanyManually, searchSenders,
+} from './companies.js';
 import { listBrokers, ensureBrokers, BROKER_CATEGORIES } from './brokers.js';
 import { cleanRoot, fileMessages, fileDemo, SUBFOLDERS } from './filing.js';
+import { previewImport, commitImport } from './importer.js';
 import { heuristicCandidates, webLookup } from './contacts.js';
 import { languageFor } from './domains.js';
 import {
@@ -277,6 +280,25 @@ export function createApp(store, { token, port }) {
     }
     if (b.dismiss_suggestion) store.run('UPDATE companies SET contact_suggestion = NULL WHERE id = ?', id);
     res.json(companyDetail(store, id));
+  });
+  // Unternehmen von Hand ergänzen + Absendersuche zur Diagnose
+  api.post('/companies', (req, res) => {
+    const id = addCompanyManually(store, { input: req.body.input, name: req.body.name, accountId: selectedAccount(req) });
+    res.json(companyDetail(store, id));
+  });
+  // Import aus dem Passwortmanager: Der Browser schickt nur Name, Hosts und Benutzername (keine Passwörter)
+  api.post('/import/preview', (req, res) => {
+    const entries = (req.body.entries || []).map((e) => ({ name: e?.name, hosts: e?.hosts, username: e?.username }));
+    res.json(previewImport(store, entries, selectedAccount(req)));
+  });
+  api.post('/import/commit', (req, res) => res.json(commitImport(store, req.body.items)));
+
+  api.get('/senders/search', (req, res) => {
+    const acc = selectedAccount(req);
+    res.json({
+      results: searchSenders(store, req.query.q, acc),
+      lastScanAt: acc ? store.get('SELECT last_scan_at FROM accounts WHERE id = ?', acc)?.last_scan_at : null,
+    });
   });
   api.post('/companies/status', (req, res) => {
     const status = req.body.status === 'ignoriert' ? 'ignoriert' : 'aktiv';

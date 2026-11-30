@@ -372,3 +372,39 @@ ul.pro li, ul.con li { margin-bottom: 4px; }
 .claim-calc b { font-size: 18px; }
 .claim-calc b.total { color: var(--broker); font-size: 22px; }
 .card.next-steps { border-left: 4px solid var(--broker); }
+/* ---------- Kontaktsuche im Entwurf ---------- */
+.contact-finder { margin-top: 6px; }
+.contact-finder.missing { border: 1px dashed var(--warn); background: var(--warn-soft); border-radius: 8px; padding: 8px 10px; }
+.contact-finder .cand { background: var(--surface); margin: 6px 0 0; }
+.contact-finder .row { gap: 8px; }
+/* ---------- Import aus dem Passwortmanager ---------- */
+.badge.login { background: var(--accent-soft); color: var(--accent); }
+.card.flat { box-shadow: none; background: var(--surface-2); margin-bottom: 12px; }
+.card.flat ol, .card.flat ul { padding-left: 18px; margin: 6px 0; }
+.card.privacy { border-color: color-mix(in srgb, var(--ok) 35%, var(--border)); }
+.warn-text { color: var(--warn); }
+.ok-text { color: var(--ok); }
+.import-table { max-height: 52vh; }
+.small-select { font-size: 12px; padding: 3px 6px; width: auto; max-width: 200px; }
+/* ---------- Listenansicht Unternehmen ---------- */
+main.wide { max-width: none; }
+.actionbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 10px; margin-bottom: 10px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.actionbar .sel-count { color: var(--muted); font-size: 13px; margin-right: 6px; min-width: 210px; }
+.actionbar .sel-count.on { color: var(--accent); font-weight: 650; }
+.actionbar button:disabled { opacity: .45; }
+.table-wrap.tall { max-height: calc(100vh - 290px); }
+table.companies td, table.companies th { padding: 8px 12px; }
+table.companies th.sel, table.companies td.sel { width: 40px; }
+table.companies th.act, table.companies td.act { width: 1%; white-space: nowrap; text-align: right; }
+table.companies .name-line { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+tbody tr.selected { background: var(--accent-soft); }
+tbody tr.selected:hover { background: color-mix(in srgb, var(--accent-soft) 80%, var(--surface-2)); }
+td.nowrap { white-space: nowrap; }
+button.soft, .btn.soft { background: var(--accent-soft); color: var(--accent); border-color: transparent; font-weight: 550; }
+button.soft:hover { filter: brightness(1.05); background: var(--accent-soft); }
+.badge.missing { background: transparent; border: 1px dashed var(--border); color: var(--muted); font-weight: 500; }
+/* Zeilenaktion nur dezent, bei Hover/Auswahl deutlich */
+table.companies td.act > * { opacity: .55; transition: opacity .12s; }
+table.companies tr:hover td.act > *, table.companies tr.selected td.act > *, table.companies td.act > *:focus-visible { opacity: 1; }
+@media (hover: none) { table.companies td.act > * { opacity: 1; } }
